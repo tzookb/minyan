@@ -174,7 +174,7 @@ func TestSteeringAndFollowUp(t *testing.T) {
 	polls := 0
 	cfg := LoopConfig{
 		Stream: s.fn,
-		GetSteeringMessages: func() []Message {
+		GetSteeringMessages: []GetMessagesHook{func() []Message {
 			polls++
 			if polls == 2 { // after the first turn's tool calls
 				out := steer
@@ -182,8 +182,8 @@ func TestSteeringAndFollowUp(t *testing.T) {
 				return out
 			}
 			return nil
-		},
-		GetFollowUpMessages: func() []Message { out := follow; follow = nil; return out },
+		}},
+		GetFollowUpMessages: []GetMessagesHook{func() []Message { out := follow; follow = nil; return out }},
 	}
 	out := RunLoop(context.Background(), []Message{UserText("go")}, &Context{Tools: []Tool{echoTool}}, cfg, nil)
 	var seq []string
@@ -200,9 +200,9 @@ func TestTerminateAndBlock(t *testing.T) {
 	s := &scripted{replies: []Message{
 		{Content: []provider.Part{toolCall("1", "echo", `{"text":"a"}`)}, StopReason: StopToolUse},
 	}}
-	cfg := LoopConfig{Stream: s.fn, BeforeToolCall: func(ctx context.Context, c ToolCallContext) *BeforeToolCallResult {
+	cfg := LoopConfig{Stream: s.fn, BeforeToolCall: []BeforeToolCallHook{func(ctx context.Context, c ToolCallContext) *BeforeToolCallResult {
 		return &BeforeToolCallResult{Block: true, Reason: "nope", Terminate: true}
-	}}
+	}}}
 	out := RunLoop(context.Background(), []Message{UserText("go")}, &Context{Tools: []Tool{echoTool}}, cfg, nil)
 	if len(s.requests) != 1 || out[2].Text() != "nope" || !out[2].IsError {
 		t.Fatalf("blocked+terminate should stop after batch: reqs=%d %+v", len(s.requests), out[2])

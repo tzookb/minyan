@@ -22,7 +22,7 @@ A Go port of the core of [pi](https://github.com/earendil-works/pi) (the agent l
 - **Event protocol.** It emits the same events as pi: `agent_start/end`, `turn_start/end`, `message_start/update/end`, `tool_execution_start/update/end`. `message_update` carries `text_delta`, `thinking_delta` and `toolcall_start/delta/end`. `--mode json` prints them as JSONL.
 - **StreamFn contract.** The stream function never fails out of band. Errors and aborts come back as an assistant message with `stopReason` set to `error` or `aborted`.
 - **Tool execution.** Parallel is the default. Calls are prepared sequentially, then run concurrently. `tool_execution_end` is emitted in the order the calls finish, and result messages are emitted in source order. Setting a per-tool `ExecutionMode: Sequential` forces the whole batch to run sequentially.
-- **Hooks.** `BeforeToolCall` can block a call, optionally with terminate. `AfterToolCall` can override fields of the result. `FinishTurn` can return continue or end. The loop also has `PrepareNextTurn`, `TransformContext` and `ConvertToLLM`.
+- **Hooks.** Every loop hook takes a list, and the hooks run in order: `BeforeToolCall`, `AfterToolCall`, `TransformContext`, `FinishTurn`, `PrepareNextTurn`, `GetSteeringMessages` and `GetFollowUpMessages`. A before hook can block a call (the first block wins) or rewrite its arguments. An after hook can override fields of the result. `TransformContext` hooks feed into each other. `FinishTurn` returns continue or end; all of these hooks run, and end wins over continue. `PrepareNextTurn` updates are merged. Steering and follow-up messages from all sources are joined. `Stream` and `ConvertToLLM` stay single functions.
 - **Safety rules.** If a turn stopped on `length`, every tool call in it fails without running, because its arguments may be truncated. A batch terminates early only when every result in it sets `Terminate`. Arguments are validated against the schema, and validation errors are returned to the model.
 - **Steering and follow-up queues.** Both default to `one-at-a-time` mode. `Continue()` on a transcript that ends with an assistant message drains the queues, the same as pi.
 - **Tools.** The tools keep pi's schemas, its 2000-line/50KB truncation, its continuation notices and its error strings. `edit` does multi-edit, fuzzy matching, uniqueness and overlap checks, and preserves BOM and CRLF. `bash` saves full output to a temp file when truncated and kills the process group on timeout or abort. `grep` and `find` use ripgrep when installed and fall back to a Go file walker.
@@ -103,11 +103,13 @@ a := agent.New(agent.Options{
     SystemPrompt: prompt.Build(prompt.Options{Tools: tools.Coding(cwd), Cwd: cwd}),
     Tools:        tools.Coding(cwd),
     Loop: agent.LoopConfig{
-        BeforeToolCall: func(ctx context.Context, c agent.ToolCallContext) *agent.BeforeToolCallResult {
-            if c.ToolCall.Name == "bash" && strings.Contains(string(c.Args), "rm -rf") {
-                return &agent.BeforeToolCallResult{Block: true, Reason: "blocked by policy"}
-            }
-            return nil
+        BeforeToolCall: []agent.BeforeToolCallHook{
+            func(ctx context.Context, c agent.ToolCallContext) *agent.BeforeToolCallResult {
+                if c.ToolCall.Name == "bash" && strings.Contains(string(c.Args), "rm -rf") {
+                    return &agent.BeforeToolCallResult{Block: true, Reason: "blocked by policy"}
+                }
+                return nil
+            },
         },
     },
 })

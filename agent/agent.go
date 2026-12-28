@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 
 	"github.com/zendev-sh/goai/provider"
@@ -272,8 +273,8 @@ func (a *Agent) run(ctx context.Context, start func(context.Context, *Context, L
 	cfg := a.opts.Loop
 	cfg.Model = a.opts.Model
 	cfg.ThinkingLevel = a.opts.ThinkingLevel
-	cfg.GetSteeringMessages = func() []Message { a.mu.Lock(); defer a.mu.Unlock(); return a.steering.drain() }
-	cfg.GetFollowUpMessages = func() []Message { a.mu.Lock(); defer a.mu.Unlock(); return a.followUp.drain() }
+	cfg.GetSteeringMessages = slices.Concat([]GetMessagesHook{func() []Message { a.mu.Lock(); defer a.mu.Unlock(); return a.steering.drain() }}, cfg.GetSteeringMessages)
+	cfg.GetFollowUpMessages = slices.Concat([]GetMessagesHook{func() []Message { a.mu.Lock(); defer a.mu.Unlock(); return a.followUp.drain() }}, cfg.GetFollowUpMessages)
 	var queued []Message
 	if cont {
 		// pi's continue(): when the last message is an assistant message, queued steering (then

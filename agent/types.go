@@ -161,6 +161,24 @@ type BeforeToolCallResult struct {
 	Args      json.RawMessage
 }
 
+// BeforeToolCallHook runs before a tool executes. Return nil to leave the call unchanged.
+type BeforeToolCallHook func(ctx context.Context, c ToolCallContext) *BeforeToolCallResult
+
+// AfterToolCallHook runs after a tool executes. Return nil to leave the result unchanged.
+type AfterToolCallHook func(ctx context.Context, c ToolCallContext) *AfterToolCallResult
+
+// TransformContextHook rewrites the messages sent to the model. It must not modify msgs in place.
+type TransformContextHook func(ctx context.Context, msgs []Message) []Message
+
+// GetMessagesHook returns queued messages to inject (steering or follow-up), or nil.
+type GetMessagesHook func() []Message
+
+// FinishTurnHook runs at the end of every turn and may continue or end the run.
+type FinishTurnHook func(ctx context.Context, t TurnContext) TurnDecision
+
+// PrepareNextTurnHook may replace runtime state before the next turn. Return nil for no change.
+type PrepareNextTurnHook func(t TurnContext) *TurnUpdate
+
 // AfterToolCallResult overrides fields of an executed result; nil fields keep the original.
 type AfterToolCallResult struct {
 	Content   Parts
@@ -186,6 +204,8 @@ type TurnContext struct {
 	ToolResults []Message
 	Context     *Context
 	NewMessages []Message
+	// Decision is the decision the earlier FinishTurn hooks reached. FinishTurn only.
+	Decision TurnDecision
 }
 
 // TurnDecision is returned by FinishTurn.
@@ -224,18 +244,29 @@ type LoopConfig struct {
 	// ConvertToLLM converts transcript messages to provider messages before each call.
 	// Defaults to DefaultConvertToLLM.
 	ConvertToLLM func([]Message) []provider.Message
-	// TransformContext runs before ConvertToLLM (pruning, compaction, injection).
-	TransformContext func(ctx context.Context, msgs []Message) []Message
+	// TransformContext hooks run in order before ConvertToLLM (pruning, compaction, injection).
+	// Each hook gets the messages the hook before it returned.
+	TransformContext []TransformContextHook
 
-	GetSteeringMessages func() []Message
-	GetFollowUpMessages func() []Message
+	// GetSteeringMessages and GetFollowUpMessages are polled in order and their messages are
+	// joined. Agent adds its own Steer and FollowUp queues ahead of these.
+	GetSteeringMessages []GetMessagesHook
+	GetFollowUpMessages []GetMessagesHook
 
-	ToolExecution  ExecutionMode
-	BeforeToolCall func(ctx context.Context, c ToolCallContext) *BeforeToolCallResult
-	AfterToolCall  func(ctx context.Context, c ToolCallContext) *AfterToolCallResult
+	ToolExecution ExecutionMode
+	// BeforeToolCall hooks run in order. The first hook that blocks wins and the rest are
+	// skipped. A hook that rewrites Args passes them on to the hooks after it.
+	BeforeToolCall []BeforeToolCallHook
+	// AfterToolCall hooks run in order. Each hook sees the result as the hooks before it left
+	// it; when two hooks override the same field, the later one wins.
+	AfterToolCall []AfterToolCallHook
 
-	FinishTurn      func(ctx context.Context, t TurnContext) TurnDecision
-	PrepareNextTurn func(t TurnContext) *TurnUpdate
+	// FinishTurn hooks all run, in order; none is skipped. TurnEnd from any hook wins, then
+	// TurnContinue. Each hook sees the decision so far in TurnContext.Decision.
+	FinishTurn []FinishTurnHook
+	// PrepareNextTurn hooks run in order. A later hook sees the Context an earlier one set.
+	// Messages from all hooks are joined; for Context, Model and ThinkingLevel the later one wins.
+	PrepareNextTurn []PrepareNextTurnHook
 }
 
 // Event is emitted by the loop. Type is one of the Event* constants.

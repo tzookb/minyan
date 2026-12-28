@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -111,10 +112,11 @@ func New(opts Options) (*Session, error) {
 	}
 
 	loop := opts.Loop
-	loop.BeforeToolCall = s.beforeToolCall(loop.BeforeToolCall)
-	loop.AfterToolCall = s.afterToolCall(loop.AfterToolCall)
-	loop.TransformContext = s.transformContext(loop.TransformContext)
-	loop.FinishTurn = s.finishTurn(loop.FinishTurn)
+	// Extensions see a call before the caller's hooks and see a result after them.
+	loop.BeforeToolCall = slices.Concat([]agent.BeforeToolCallHook{s.beforeToolCall}, loop.BeforeToolCall)
+	loop.AfterToolCall = slices.Concat(loop.AfterToolCall, []agent.AfterToolCallHook{s.afterToolCall})
+	loop.TransformContext = slices.Concat(loop.TransformContext, []agent.TransformContextHook{s.transformContext})
+	loop.FinishTurn = slices.Concat(loop.FinishTurn, []agent.FinishTurnHook{s.finishTurn})
 	loop.Stream = s.stream(loop.Stream)
 	if loop.ConvertToLLM == nil {
 		loop.ConvertToLLM = ConvertToLLM
@@ -218,111 +220,59 @@ func (s *Session) onAgentEvent(e agent.Event) {
 
 // --- loop hooks -------------------------------------------------------------------------
 
-func (s *Session) beforeToolCall(next func(context.Context, agent.ToolCallContext) *agent.BeforeToolCallResult) func(context.Context, agent.ToolCallContext) *agent.BeforeToolCallResult {
-	return func(ctx context.Context, c agent.ToolCallContext) *agent.BeforeToolCallResult {
-		e := &extension.ToolCallEvent{ToolCallID: c.ToolCall.ID, ToolName: c.ToolCall.Name, Input: c.Args}
-		r := s.runner.EmitToolCall(ctx, e)
-		if r != nil && r.Block {
-			return &agent.BeforeToolCallResult{Block: true, Reason: r.Reason, Terminate: r.Terminate}
-		}
-		var out *agent.BeforeToolCallResult
-		if string(e.Input) != string(c.Args) {
-			out = &agent.BeforeToolCallResult{Args: e.Input}
-			c.Args = e.Input
-		}
-		if next != nil {
-			if r := next(ctx, c); r != nil {
-				if r.Args == nil && out != nil {
-					r.Args = out.Args
-				}
-				return r
-			}
-		}
-		return out
+func (s *Session) beforeToolCall(ctx context.Context, c agent.ToolCallContext) *agent.BeforeToolCallResult {
+	e := &extension.ToolCallEvent{ToolCallID: c.ToolCall.ID, ToolName: c.ToolCall.Name, Input: c.Args}
+	r := s.runner.EmitToolCall(ctx, e)
+	if r != nil && r.Block {
+		return &agent.BeforeToolCallResult{Block: true, Reason: r.Reason, Terminate: r.Terminate}
 	}
+	if string(e.Input) != string(c.Args) {
+		return &agent.BeforeToolCallResult{Args: e.Input}
+	}
+	return nil
 }
 
-func (s *Session) afterToolCall(next func(context.Context, agent.ToolCallContext) *agent.AfterToolCallResult) func(context.Context, agent.ToolCallContext) *agent.AfterToolCallResult {
-	return func(ctx context.Context, c agent.ToolCallContext) *agent.AfterToolCallResult {
-		var out *agent.AfterToolCallResult
-		if next != nil {
-			out = next(ctx, c)
-		}
-		res := c.Result
-		isErr := c.IsError
-		if out != nil {
-			if out.Content != nil {
-				res.Content = out.Content
-			}
-			if out.Details != nil {
-				res.Details = out.Details
-			}
-			if out.IsError != nil {
-				isErr = *out.IsError
-			}
-		}
-		r := s.runner.EmitToolResult(ctx, extension.ToolResultEvent{
-			ToolCallID: c.ToolCall.ID, ToolName: c.ToolCall.Name, Input: c.Args,
-			Content: res.Content, Details: res.Details, IsError: isErr,
-		})
-		if r == nil {
-			return out
-		}
-		if out == nil {
-			out = &agent.AfterToolCallResult{}
-		}
-		if r.Content != nil {
-			out.Content = r.Content
-		}
-		if r.Details != nil {
-			out.Details = r.Details
-		}
-		if r.IsError != nil {
-			out.IsError = r.IsError
-		}
-		return out
+func (s *Session) afterToolCall(ctx context.Context, c agent.ToolCallContext) *agent.AfterToolCallResult {
+	r := s.runner.EmitToolResult(ctx, extension.ToolResultEvent{
+		ToolCallID: c.ToolCall.ID, ToolName: c.ToolCall.Name, Input: c.Args,
+		Content: c.Result.Content, Details: c.Result.Details, IsError: c.IsError,
+	})
+	if r == nil {
+		return nil
 	}
+	return &agent.AfterToolCallResult{Content: r.Content, Details: r.Details, IsError: r.IsError}
 }
 
-func (s *Session) transformContext(next func(context.Context, []agent.Message) []agent.Message) func(context.Context, []agent.Message) []agent.Message {
-	return func(ctx context.Context, msgs []agent.Message) []agent.Message {
-		if next != nil {
-			msgs = next(ctx, msgs)
-		}
-		if !s.runner.HasHandlers(extension.EventContext) {
-			return msgs
-		}
-		return s.runner.EmitContext(ctx, msgs)
+func (s *Session) transformContext(ctx context.Context, msgs []agent.Message) []agent.Message {
+	if !s.runner.HasHandlers(extension.EventContext) {
+		return msgs
 	}
+	return s.runner.EmitContext(ctx, msgs)
 }
 
-func (s *Session) finishTurn(next func(context.Context, agent.TurnContext) agent.TurnDecision) func(context.Context, agent.TurnContext) agent.TurnDecision {
-	return func(ctx context.Context, t agent.TurnContext) agent.TurnDecision {
-		decision := agent.TurnDefault
-		if next != nil {
-			decision = next(ctx, t)
-		}
-		if !s.runner.HasHandlers(extension.EventTurnEnd) {
-			return decision
-		}
-		s.mu.Lock()
-		idx := s.turnIndex
-		s.mu.Unlock()
-		msgs, cont := s.runner.EmitTurnEnd(ctx, extension.TurnEndEvent{
-			TurnIndex: idx, Message: t.Message, ToolResults: t.ToolResults, Continue: decision == agent.TurnContinue,
-		})
-		// Error and aborted responses stay hard exits (pi semantics).
-		if t.Message.StopReason == agent.StopError || t.Message.StopReason == agent.StopAborted {
-			return decision
-		}
-		for _, m := range msgs {
-			s.agent.Steer(m.ToMessage())
-		}
-		if cont && decision != agent.TurnEnd {
-			return agent.TurnContinue
-		}
-		return decision
+// finishTurn runs after the caller's FinishTurn hooks. An extension can ask to continue, but
+// a TurnEnd from an earlier hook still wins.
+func (s *Session) finishTurn(ctx context.Context, t agent.TurnContext) agent.TurnDecision {
+	if !s.runner.HasHandlers(extension.EventTurnEnd) {
+		return agent.TurnDefault
 	}
+	s.mu.Lock()
+	idx := s.turnIndex
+	s.mu.Unlock()
+	msgs, cont := s.runner.EmitTurnEnd(ctx, extension.TurnEndEvent{
+		TurnIndex: idx, Message: t.Message, ToolResults: t.ToolResults, Continue: t.Decision == agent.TurnContinue,
+	})
+	// Error and aborted responses stay hard exits (pi semantics).
+	if t.Message.StopReason == agent.StopError || t.Message.StopReason == agent.StopAborted {
+		return agent.TurnDefault
+	}
+	for _, m := range msgs {
+		s.agent.Steer(m.ToMessage())
+	}
+	if cont {
+		return agent.TurnContinue
+	}
+	return agent.TurnDefault
 }
 
 func (s *Session) stream(next agent.StreamFn) agent.StreamFn {

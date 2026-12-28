@@ -65,12 +65,7 @@ func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopCo
 	if cfg.ConvertToLLM == nil {
 		cfg.ConvertToLLM = DefaultConvertToLLM
 	}
-	steering := func() []Message {
-		if cfg.GetSteeringMessages == nil {
-			return nil
-		}
-		return cfg.GetSteeringMessages()
-	}
+	steering := func() []Message { return pollMessages(cfg.GetSteeringMessages) }
 
 	var lastTurn *TurnContext
 	explicitContinuation := false
@@ -83,8 +78,8 @@ func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopCo
 		for hasMoreToolCalls || len(pending) > 0 {
 			var prepared []Message
 			if lastTurn != nil {
-				if cfg.PrepareNextTurn != nil {
-					if u := cfg.PrepareNextTurn(*lastTurn); u != nil {
+				if len(cfg.PrepareNextTurn) > 0 {
+					if u := prepareNextTurn(cfg.PrepareNextTurn, *lastTurn); u != nil {
 						if u.Context != nil {
 							c = u.Context
 						}
@@ -119,9 +114,7 @@ func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopCo
 
 			if msg.StopReason == StopError || msg.StopReason == StopAborted {
 				t := TurnContext{Message: msg, Context: c, NewMessages: *newMessages}
-				if cfg.FinishTurn != nil {
-					cfg.FinishTurn(ctx, t)
-				}
+				finishTurn(ctx, cfg.FinishTurn, t)
 				emit(Event{Type: EventTurnEnd, Message: &msg})
 				emit(Event{Type: EventAgentEnd, Messages: *newMessages})
 				return
@@ -144,10 +137,7 @@ func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopCo
 			}
 
 			lastTurn = &TurnContext{Message: msg, ToolResults: results, Context: c, NewMessages: *newMessages}
-			decision := TurnDefault
-			if cfg.FinishTurn != nil {
-				decision = cfg.FinishTurn(ctx, *lastTurn)
-			}
+			decision := finishTurn(ctx, cfg.FinishTurn, *lastTurn)
 			emit(Event{Type: EventTurnEnd, Message: &msg, ToolResults: results})
 
 			if decision == TurnEnd {
@@ -162,12 +152,10 @@ func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopCo
 		}
 
 		// The agent would stop here. Follow-ups restart the inner loop.
-		if cfg.GetFollowUpMessages != nil {
-			if f := cfg.GetFollowUpMessages(); len(f) > 0 {
-				explicitContinuation = false
-				pending = f
-				continue
-			}
+		if f := pollMessages(cfg.GetFollowUpMessages); len(f) > 0 {
+			explicitContinuation = false
+			pending = f
+			continue
 		}
 		if explicitContinuation {
 			explicitContinuation = false
@@ -178,10 +166,67 @@ func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopCo
 	emit(Event{Type: EventAgentEnd, Messages: *newMessages})
 }
 
+func pollMessages(hooks []GetMessagesHook) []Message {
+	var out []Message
+	for _, hook := range hooks {
+		if hook != nil {
+			out = append(out, hook()...)
+		}
+	}
+	return out
+}
+
+func finishTurn(ctx context.Context, hooks []FinishTurnHook, t TurnContext) TurnDecision {
+	t.Decision = TurnDefault
+	for _, hook := range hooks {
+		if hook == nil {
+			continue
+		}
+		switch hook(ctx, t) {
+		case TurnEnd:
+			t.Decision = TurnEnd
+		case TurnContinue:
+			if t.Decision != TurnEnd {
+				t.Decision = TurnContinue
+			}
+		}
+	}
+	return t.Decision
+}
+
+func prepareNextTurn(hooks []PrepareNextTurnHook, t TurnContext) *TurnUpdate {
+	var out *TurnUpdate
+	for _, hook := range hooks {
+		if hook == nil {
+			continue
+		}
+		u := hook(t)
+		if u == nil {
+			continue
+		}
+		if out == nil {
+			out = &TurnUpdate{}
+		}
+		if u.Context != nil {
+			out.Context, t.Context = u.Context, u.Context
+		}
+		out.Messages = append(out.Messages, u.Messages...)
+		if u.Model != nil {
+			out.Model = u.Model
+		}
+		if u.ThinkingLevel != "" {
+			out.ThinkingLevel = u.ThinkingLevel
+		}
+	}
+	return out
+}
+
 func streamAssistant(ctx context.Context, c *Context, cfg LoopConfig, emit EventSink) Message {
 	msgs := c.Messages
-	if cfg.TransformContext != nil {
-		msgs = cfg.TransformContext(ctx, msgs)
+	for _, hook := range cfg.TransformContext {
+		if hook != nil {
+			msgs = hook(ctx, msgs)
+		}
 	}
 	req := StreamRequest{
 		SystemPrompt:  c.SystemPrompt,
@@ -350,8 +395,11 @@ func prepareCall(ctx context.Context, c *Context, msg Message, tc ToolCall, cfg 
 	if err := ValidateArgs(tool.Parameters, args); err != nil {
 		return prepared{}, imm(fmt.Sprintf("Validation failed for tool %q:\n%s\n\nReceived arguments:\n%s", tool.Name, err, string(args)))
 	}
-	if cfg.BeforeToolCall != nil {
-		r := cfg.BeforeToolCall(ctx, ToolCallContext{AssistantMessage: msg, ToolCall: tc, Args: args, Context: c})
+	for _, hook := range cfg.BeforeToolCall {
+		if hook == nil {
+			continue
+		}
+		r := hook(ctx, ToolCallContext{AssistantMessage: msg, ToolCall: tc, Args: args, Context: c})
 		if ctx.Err() != nil {
 			return prepared{}, imm("Operation aborted")
 		}
@@ -405,24 +453,26 @@ func safeExecute(ctx context.Context, p prepared, onUpdate func(ToolResult)) (re
 }
 
 func finalize(ctx context.Context, c *Context, msg Message, p prepared, ex outcome, cfg LoopConfig) outcome {
-	if cfg.AfterToolCall == nil {
-		return ex
-	}
-	r := cfg.AfterToolCall(ctx, ToolCallContext{AssistantMessage: msg, ToolCall: p.call, Args: p.args, Context: c, Result: ex.result, IsError: ex.isError})
-	if r == nil {
-		return ex
-	}
-	if r.Content != nil {
-		ex.result.Content = r.Content
-	}
-	if r.Details != nil {
-		ex.result.Details = r.Details
-	}
-	if r.Terminate != nil {
-		ex.result.Terminate = *r.Terminate
-	}
-	if r.IsError != nil {
-		ex.isError = *r.IsError
+	for _, hook := range cfg.AfterToolCall {
+		if hook == nil {
+			continue
+		}
+		r := hook(ctx, ToolCallContext{AssistantMessage: msg, ToolCall: p.call, Args: p.args, Context: c, Result: ex.result, IsError: ex.isError})
+		if r == nil {
+			continue
+		}
+		if r.Content != nil {
+			ex.result.Content = r.Content
+		}
+		if r.Details != nil {
+			ex.result.Details = r.Details
+		}
+		if r.Terminate != nil {
+			ex.result.Terminate = *r.Terminate
+		}
+		if r.IsError != nil {
+			ex.isError = *r.IsError
+		}
 	}
 	return ex
 }
