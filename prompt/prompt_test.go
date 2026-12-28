@@ -30,3 +30,13 @@ func TestBuildParts(t *testing.T) {
 		t.Fatalf("got:\n%s\n\nwant:\n%s", got, want)
 	}
 }
+
+func TestBuildSkipsDeferredTools(t *testing.T) {
+	got := Build(Options{Tools: []agent.Tool{
+		{Name: "a", PromptSnippet: "does a"},
+		{Name: "b", PromptSnippet: "does b", PromptGuidelines: []string{"use b well"}, Deferred: true},
+	}})
+	if want := "<tools>\n- a: does a\n</tools>"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

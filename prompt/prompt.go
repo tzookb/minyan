@@ -21,7 +21,8 @@ type Options struct {
 	// Instructions is untagged text placed first.
 	Instructions string
 	// Tools, when set, adds a <tools> section listing each tool's PromptSnippet, and adds each
-	// tool's PromptGuidelines to Guidelines. Tools without a snippet are not listed.
+	// tool's PromptGuidelines to Guidelines. Tools without a snippet are not listed, and Deferred
+	// tools are skipped: the model cannot call them until it has searched for them.
 	Tools []agent.Tool
 	// Guidelines are rendered as a bullet list in a <guidelines> section. Duplicates and blank
 	// entries are dropped.
@@ -52,6 +53,9 @@ func Build(o Options) string {
 		}
 	}
 	for _, t := range o.Tools {
+		if t.Deferred {
+			continue
+		}
 		if t.PromptSnippet != "" {
 			snippets = append(snippets, fmt.Sprintf("- %s: %s", t.Name, t.PromptSnippet))
 		}
