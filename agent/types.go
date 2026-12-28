@@ -82,11 +82,12 @@ func (m Message) Text() string {
 	return s
 }
 
-// ToolCalls returns tool-call parts in source order.
+// ToolCalls returns the tool calls the loop has to run, in source order. Calls the vendor already
+// ran itself, such as web search, stay in Content but are not listed.
 func (m Message) ToolCalls() []ToolCall {
 	var out []ToolCall
 	for _, p := range m.Content {
-		if p.Type == provider.PartToolCall {
+		if p.Type == provider.PartToolCall && !isServerCall(p) {
 			out = append(out, ToolCall{ID: p.ToolCallID, Name: p.ToolName, Arguments: p.ToolInput})
 		}
 	}
@@ -140,6 +141,10 @@ type Tool struct {
 	Parameters json.RawMessage
 	// PrepareArguments is an optional compatibility shim applied to raw arguments before validation.
 	PrepareArguments func(json.RawMessage) json.RawMessage
+	// Deferred keeps the definition out of the model's context until a tool search loads it. The
+	// search is the vendor's when LoopConfig.NativeToolSearch provides one, else the loop adds a
+	// ToolSearchName tool.
+	Deferred bool
 	// ExecutionMode overrides the loop's mode for this tool. Empty uses the loop default.
 	ExecutionMode ExecutionMode
 	// PromptSnippet and PromptGuidelines are optional text for the system prompt. The loop never
@@ -251,6 +256,15 @@ type LoopConfig struct {
 	// joined. Agent adds its own Steer and FollowUp queues ahead of these.
 	GetSteeringMessages []GetMessagesHook
 	GetFollowUpMessages []GetMessagesHook
+
+	// NativeToolSearch returns the vendor's own search tool for deferred tools, or nil when the
+	// model has none. It is asked before every model call, so it follows model changes. The
+	// definition must match the model's provider; goai can carry it for Anthropic models. Nil uses
+	// the loop's own search.
+	NativeToolSearch func(provider.LanguageModel) *provider.ToolDefinition
+	// SearchTools replaces the keyword ranking of the loop's own search, for example with
+	// embeddings. It is not used with native search.
+	SearchTools SearchToolsFunc
 
 	ToolExecution ExecutionMode
 	// BeforeToolCall hooks run in order. The first hook that blocks wins and the rest are

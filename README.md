@@ -71,6 +71,45 @@ Examples: [`tool-args`](examples/tool-args) (arguments and validation),
 [`tool-deps`](examples/tool-deps) (injecting dependencies like a DB or API client),
 [`tool-context`](examples/tool-context) (cancellation, progress updates).
 
+### Deferred tools
+
+With many tools, their definitions fill the context and the model picks worse. Set
+`Deferred: true` on the ones it rarely needs, and keep the few it uses all the time loaded:
+
+```go
+Tools: []agent.Tool{
+    readFile,                                    // always loaded
+    {Name: "create_invoice", Deferred: true, ...}, // loaded when the model searches for it
+}
+```
+
+This works on every vendor. By default the loop adds a `tool_search` tool that lists the names of
+the deferred tools. When the model searches, the matching definitions are added to the next
+request. Each search costs one extra model call, and usually the prompt cache from the tool list on.
+
+- **Claude's own search.** Claude can search and call the tool in one response, and keeps the
+  prompt cache. goai doesn't say which vendor a model belongs to, so you turn it on:
+
+  ```go
+  Loop: agent.LoopConfig{
+      NativeToolSearch: func(m provider.LanguageModel) *provider.ToolDefinition {
+          d := anthropic.Tools.ToolSearchToolBM25()
+          return &d // return nil for models without native search
+      },
+  }
+  ```
+
+  OpenAI and Gemini have native search too, but goai v0.11.0 can't carry it, so use the default there.
+- **Your own search.** `LoopConfig.SearchTools` replaces the built-in keyword ranking, for example
+  with embeddings.
+- **What stays loaded.** The loaded tools are worked out from the messages sent to the model, so a
+  saved transcript resumes with the same tools, and pruning a search and the calls after it unloads
+  them. Don't replace `Details` of a `tool_search` result in an `AfterToolCall` hook.
+- **Hooks.** `tool_search` calls go through your tool hooks like any other call. If you allow-list
+  tools in `BeforeToolCall`, include it. Claude's own search runs on their side and does not.
+
+See [`examples/deferred-tools`](examples/deferred-tools).
+
 ### Hooks
 
 `agent.LoopConfig` holds lists of hooks. Each list runs in order.
@@ -139,7 +178,7 @@ sys := prompt.Build(prompt.Options{
 })
 ```
 
-It adds no text of its own: `prompt.Build(prompt.Options{})` returns `""`.
+It adds no text of its own: `prompt.Build(prompt.Options{})` returns `""`. Deferred tools are skipped.
 
 ### `tools/coding`: file and shell tools
 

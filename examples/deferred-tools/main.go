@@ -1,0 +1,82 @@
+// Command deferred-tools gives an agent a tool catalog without putting every definition in the
+// model's context. Deferred tools are loaded when the model searches for them.
+//
+//	ANTHROPIC_API_KEY=... go run ./examples/deferred-tools          # pi-go's own search, any vendor
+//	ANTHROPIC_API_KEY=... go run ./examples/deferred-tools -native  # Claude's tool search
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"strings"
+
+	"github.com/tzookb/pi-go/agent"
+	"github.com/zendev-sh/goai/provider"
+	"github.com/zendev-sh/goai/provider/anthropic"
+)
+
+// cityTool stands in for a real integration.
+func cityTool(name, description, answer string, deferred bool) agent.Tool {
+	return agent.Tool{
+		Name:        name,
+		Description: description,
+		Deferred:    deferred,
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"}},"required":["city"],"additionalProperties":false}`),
+		Execute: func(_ context.Context, _ string, args json.RawMessage, _ func(agent.ToolResult)) (agent.ToolResult, error) {
+			var in struct {
+				City string `json:"city"`
+			}
+			if err := json.Unmarshal(args, &in); err != nil {
+				return agent.ToolResult{}, err
+			}
+			return agent.TextResult(in.City+": "+answer, nil), nil
+		},
+	}
+}
+
+// claudeToolSearch returns Claude's own search tool, and nil for any other model so the agent
+// falls back to pi-go's search. Only use the name check with models from the anthropic provider.
+func claudeToolSearch(m provider.LanguageModel) *provider.ToolDefinition {
+	if !strings.HasPrefix(m.ModelID(), "claude-") {
+		return nil
+	}
+	d := anthropic.Tools.ToolSearchToolBM25()
+	return &d
+}
+
+func main() {
+	native := flag.Bool("native", false, "use Claude's own tool search")
+	flag.Parse()
+
+	var loop agent.LoopConfig
+	if *native {
+		loop.NativeToolSearch = claudeToolSearch
+	}
+	a := agent.New(agent.Options{
+		Model: anthropic.Chat("claude-opus-5-5"),
+		Tools: []agent.Tool{
+			cityTool("get_time", "Current local time in a city", "14:05", false), // always loaded
+			cityTool("get_weather", "Current weather in a city", "sunny, 22°C", true),
+			cityTool("get_air_quality", "Air quality index in a city", "AQI 31", true),
+			cityTool("list_museums", "Museums in a city with opening hours", "City Museum, 9-17", true),
+		},
+		Loop: loop,
+	})
+	a.Subscribe(func(e agent.Event) {
+		if e.Type == agent.EventToolExecutionStart {
+			fmt.Printf("[tool] %s %s\n", e.ToolName, e.Args)
+		}
+	})
+
+	if err := a.Prompt(context.Background(), agent.UserText("Do I need an umbrella in Lisbon right now?")); err != nil {
+		log.Fatal(err)
+	}
+	if msg := a.LastError(); msg != "" {
+		log.Fatal(msg)
+	}
+	msgs := a.Messages()
+	fmt.Println(msgs[len(msgs)-1].Text())
+}

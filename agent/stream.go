@@ -34,9 +34,12 @@ type StreamOptions struct {
 
 // StreamRequest is one provider request.
 type StreamRequest struct {
-	SystemPrompt  string
-	Messages      []provider.Message
-	Tools         []Tool
+	SystemPrompt string
+	Messages     []provider.Message
+	// Tools are the definitions to send. Deferred is only set together with ToolSearch.
+	Tools []Tool
+	// ToolSearch is the vendor's search tool to send along, or nil. See LoopConfig.NativeToolSearch.
+	ToolSearch    *provider.ToolDefinition
 	ThinkingLevel ThinkingLevel
 	Options       StreamOptions
 }
@@ -60,9 +63,13 @@ func GoaiStream(ctx context.Context, model provider.LanguageModel, req StreamReq
 		opts = append(opts, goai.WithSystem(req.SystemPrompt))
 	}
 	if len(req.Tools) > 0 {
-		defs := make([]goai.Tool, 0, len(req.Tools))
+		defs := make([]goai.Tool, 0, len(req.Tools)+1)
+		if s := req.ToolSearch; s != nil {
+			defs = append(defs, goai.Tool{Name: s.Name, Description: s.Description, InputSchema: s.InputSchema,
+				ProviderDefinedType: s.ProviderDefinedType, ProviderDefinedOptions: s.ProviderDefinedOptions})
+		}
 		for _, t := range req.Tools {
-			defs = append(defs, goai.Tool{Name: t.Name, Description: t.Description, InputSchema: t.Parameters})
+			defs = append(defs, goai.Tool{Name: t.Name, Description: t.Description, InputSchema: t.Parameters, DeferLoading: t.Deferred})
 		}
 		opts = append(opts, goai.WithTools(defs...))
 	}

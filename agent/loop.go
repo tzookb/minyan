@@ -228,10 +228,19 @@ func streamAssistant(ctx context.Context, c *Context, cfg LoopConfig, emit Event
 			msgs = hook(ctx, msgs)
 		}
 	}
+	tools, search, msgs, err := planTools(c.Tools, msgs, cfg)
+	if err != nil {
+		final := Message{Role: RoleAssistant, StopReason: StopError, ErrorMessage: err.Error(), Timestamp: now()}
+		c.Messages = append(c.Messages, final)
+		emit(Event{Type: EventMessageStart, Message: &final})
+		emit(Event{Type: EventMessageEnd, Message: &final})
+		return final
+	}
 	req := StreamRequest{
 		SystemPrompt:  c.SystemPrompt,
 		Messages:      cfg.ConvertToLLM(msgs),
-		Tools:         c.Tools,
+		Tools:         tools,
+		ToolSearch:    search,
 		ThinkingLevel: cfg.ThinkingLevel,
 		Options:       cfg.StreamOptions,
 	}
@@ -382,6 +391,9 @@ func prepareCall(ctx context.Context, c *Context, msg Message, tc ToolCall, cfg 
 		return prepared{}, imm("Operation aborted")
 	}
 	tool, ok := findTool(c.Tools, tc.Name)
+	if deferred := deferredTools(c.Tools); !ok && tc.Name == ToolSearchName && len(deferred) > 0 {
+		tool, ok = newToolSearch(deferred, cfg.SearchTools), true
+	}
 	if !ok {
 		return prepared{}, imm(fmt.Sprintf("Tool %s not found", tc.Name))
 	}
