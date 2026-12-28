@@ -1,8 +1,9 @@
 // Command deferred-tools gives an agent a tool catalog without putting every definition in the
 // model's context. Deferred tools are loaded when the model searches for them.
 //
-//	ANTHROPIC_API_KEY=... go run ./examples/deferred-tools          # pi-go's own search, any vendor
-//	ANTHROPIC_API_KEY=... go run ./examples/deferred-tools -native  # Claude's tool search
+//	ANTHROPIC_API_KEY=... go run ./examples/deferred-tools             # pi-go's search, tools run through call_tool
+//	ANTHROPIC_API_KEY=... go run ./examples/deferred-tools -tool-list  # pi-go's search, found tools join the tool list
+//	ANTHROPIC_API_KEY=... go run ./examples/deferred-tools -native     # Claude's tool search
 package main
 
 import (
@@ -49,9 +50,16 @@ func claudeToolSearch(m provider.LanguageModel) *provider.ToolDefinition {
 
 func main() {
 	native := flag.Bool("native", false, "use Claude's own tool search")
+	toolList := flag.Bool("tool-list", false, "add found tools to the tool list instead of running them through call_tool")
 	flag.Parse()
 
 	var loop agent.LoopConfig
+	// Claude only caches prompts over a minimum length, so this small example reports no cache
+	// hits; a real system prompt and tool set will.
+	loop.StreamOptions.PromptCaching = true
+	if *toolList {
+		loop.DeferredLoading = agent.LoadInToolList
+	}
 	if *native {
 		loop.NativeToolSearch = claudeToolSearch
 	}

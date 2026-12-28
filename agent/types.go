@@ -82,8 +82,9 @@ func (m Message) Text() string {
 	return s
 }
 
-// ToolCalls returns the tool calls the loop has to run, in source order. Calls the vendor already
-// ran itself, such as web search, stay in Content but are not listed.
+// ToolCalls returns the tool calls the loop has to run, in source order, as the model wrote them:
+// a tool run through CallToolName is listed as a CallToolName call. Calls the vendor already ran
+// itself, such as web search, stay in Content but are not listed.
 func (m Message) ToolCalls() []ToolCall {
 	var out []ToolCall
 	for _, p := range m.Content {
@@ -141,9 +142,9 @@ type Tool struct {
 	Parameters json.RawMessage
 	// PrepareArguments is an optional compatibility shim applied to raw arguments before validation.
 	PrepareArguments func(json.RawMessage) json.RawMessage
-	// Deferred keeps the definition out of the model's context until a tool search loads it. The
+	// Deferred keeps the definition out of the model's context until a tool search finds it. The
 	// search is the vendor's when LoopConfig.NativeToolSearch provides one, else the loop adds a
-	// ToolSearchName tool.
+	// ToolSearchName tool; see LoopConfig.DeferredLoading.
 	Deferred bool
 	// ExecutionMode overrides the loop's mode for this tool. Empty uses the loop default.
 	ExecutionMode ExecutionMode
@@ -262,6 +263,9 @@ type LoopConfig struct {
 	// definition must match the model's provider; goai can carry it for Anthropic models. Nil uses
 	// the loop's own search.
 	NativeToolSearch func(provider.LanguageModel) *provider.ToolDefinition
+	// DeferredLoading is how the loop's own search makes found tools callable. Empty is
+	// LoadInResult. It is not used with native search.
+	DeferredLoading DeferredLoading
 	// SearchTools replaces the keyword ranking of the loop's own search, for example with
 	// embeddings. It is not used with native search.
 	SearchTools SearchToolsFunc

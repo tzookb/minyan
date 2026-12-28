@@ -83,12 +83,27 @@ Tools: []agent.Tool{
 }
 ```
 
-This works on every vendor. By default the loop adds a `tool_search` tool that lists the names of
-the deferred tools. When the model searches, the matching definitions are added to the next
-request. Each search costs one extra model call, and usually the prompt cache from the tool list on.
+This works on every vendor. There are three ways a found tool becomes callable, and they differ
+in what they do to the prompt cache:
 
-- **Claude's own search.** Claude can search and call the tool in one response, and keeps the
-  prompt cache. goai doesn't say which vendor a model belongs to, so you turn it on:
+| | Who searches | How the model calls the tool | Prompt cache after a search |
+|---|---|---|---|
+| `LoadInResult` (default) | the loop's `tool_search` | through `call_tool` | kept |
+| `LoadInToolList` | the loop's `tool_search` | directly | rebuilt once, from the tool list on |
+| `NativeToolSearch` | the vendor | directly, in the same response | kept |
+
+- **`LoadInResult`.** The loop adds two fixed tools. `tool_search` lists the names of the deferred
+  tools and returns the definitions of the ones it finds. `call_tool` takes a name and arguments
+  and runs that tool. The tool list never changes, so nothing is lost from the cache. The loop
+  unwraps `call_tool`: arguments are validated against the real tool's schema, and your hooks,
+  events and tool results see the real tool's name and arguments.
+- **`LoadInToolList`.** Found tools are added to the tool list of the next request
+  (`Loop: agent.LoopConfig{DeferredLoading: agent.LoadInToolList}`). The model calls them like any
+  other tool, which some models do more reliably for tools with large schemas, but every search
+  that finds new tools costs one full cache miss.
+- **Claude's own search.** Claude searches and calls the tool in one response, with no extra
+  model call, and keeps the cache. goai doesn't say which vendor a model belongs to, so you turn
+  it on:
 
   ```go
   Loop: agent.LoopConfig{
@@ -102,11 +117,15 @@ request. Each search costs one extra model call, and usually the prompt cache fr
   OpenAI and Gemini have native search too, but goai v0.11.0 can't carry it, so use the default there.
 - **Your own search.** `LoopConfig.SearchTools` replaces the built-in keyword ranking, for example
   with embeddings.
-- **What stays loaded.** The loaded tools are worked out from the messages sent to the model, so a
-  saved transcript resumes with the same tools, and pruning a search and the calls after it unloads
-  them. Don't replace `Details` of a `tool_search` result in an `AfterToolCall` hook.
+- **What stays loaded.** With `LoadInToolList`, the loaded tools are worked out from the messages
+  sent to the model, so a saved transcript resumes with the same tools, and pruning a search and
+  the calls after it unloads them. Don't replace `Details` of a `tool_search` result in an
+  `AfterToolCall` hook. With `LoadInResult` there is nothing to track: the definitions are in the
+  search results.
 - **Hooks.** `tool_search` calls go through your tool hooks like any other call. If you allow-list
   tools in `BeforeToolCall`, include it. Claude's own search runs on their side and does not.
+- **Reserved names.** With deferred tools and the loop's own search, your tools can't be named
+  `tool_search`, or `call_tool` with `LoadInResult`.
 
 See [`examples/deferred-tools`](examples/deferred-tools).
 
@@ -162,6 +181,33 @@ While a run is in flight:
 
 Errors never escape out of band: a failed or aborted model call comes back as an assistant
 message with `StopReason` set to `error` or `aborted`, and `a.LastError()` returns the message.
+
+### Saving a conversation and prompt caching
+
+`a.Messages()` is the whole transcript and serializes with `encoding/json`. Assistant messages
+keep what the vendor needs to replay them (thinking signatures, Claude's search results), so a
+transcript you save and pass back as `Options.Messages` continues where it stopped:
+
+```go
+b, _ := json.Marshal(a.Messages())
+// later
+var msgs []agent.Message
+_ = json.Unmarshal(b, &msgs)
+a = agent.New(agent.Options{Model: model, Tools: tools, Messages: msgs, Loop: loop})
+```
+
+Turn on caching so each request reads the earlier conversation from the cache instead of paying
+for it again:
+
+```go
+Loop: agent.LoopConfig{StreamOptions: agent.StreamOptions{PromptCaching: true, CacheTTL: "1h"}}
+```
+
+On Claude this marks the system prompt, the end of the request and the end of the previous one
+(see `agent.CacheBreakpoints`). The cache covers tools, then the system prompt, then messages, so
+anything that changes the tools or the system prompt starts it over: a search with
+`LoadInToolList`, or a system prompt with the current time in it. `Usage` on
+each assistant message reports `CacheReadTokens` and `CacheWriteTokens`.
 
 ## Optional packages
 

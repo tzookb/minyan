@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -29,7 +30,12 @@ type StreamOptions struct {
 	// ThinkingOptions maps a thinking level to provider options merged over ProviderOptions.
 	// Nil leaves thinking to ProviderOptions.
 	ThinkingOptions func(ThinkingLevel) map[string]any
-	PromptCaching   bool
+	// PromptCaching caches the system prompt and the conversation, so each request (tool steps
+	// and follow-up prompts alike) re-reads the earlier history from the cache. See
+	// CacheBreakpoints.
+	PromptCaching bool
+	// CacheTTL is the cache lifetime for Anthropic: "5m" (default) or "1h".
+	CacheTTL string
 }
 
 // StreamRequest is one provider request.
@@ -55,8 +61,12 @@ func GoaiStream(ctx context.Context, model provider.LanguageModel, req StreamReq
 	msg := Message{Role: RoleAssistant, Model: model.ModelID(), Timestamp: now()}
 	onEvent(StreamEvent{Type: "start", Partial: clonePtr(msg)})
 
+	messages := req.Messages
+	if req.Options.PromptCaching {
+		messages = CacheBreakpoints(messages, req.Options.CacheTTL)
+	}
 	opts := []goai.Option{
-		goai.WithMessages(req.Messages...),
+		goai.WithMessages(messages...),
 		goai.WithMaxSteps(1),
 	}
 	if req.SystemPrompt != "" {
@@ -85,6 +95,9 @@ func GoaiStream(ctx context.Context, model provider.LanguageModel, req StreamReq
 	}
 	if o.PromptCaching {
 		opts = append(opts, goai.WithPromptCaching(true))
+		if o.CacheTTL != "" {
+			opts = append(opts, goai.WithCacheTTL(o.CacheTTL))
+		}
 	}
 	po := map[string]any{}
 	for k, v := range o.ProviderOptions {
@@ -215,6 +228,8 @@ func clonePtr(m Message) *Message {
 // and merges consecutive tool results into one provider message.
 func DefaultConvertToLLM(msgs []Message) []provider.Message {
 	out := make([]provider.Message, 0, len(msgs))
+	// A result names the tool that ran; the vendor wants the name the model called (CallToolName).
+	called := map[string]string{}
 	for _, m := range msgs {
 		switch m.Role {
 		case RoleUser:
@@ -235,12 +250,17 @@ func DefaultConvertToLLM(msgs []Message) []provider.Message {
 			if len(content) == 0 {
 				continue
 			}
+			for _, p := range content {
+				if p.Type == provider.PartToolCall {
+					called[p.ToolCallID] = p.ToolName
+				}
+			}
 			out = append(out, provider.Message{Role: provider.RoleAssistant, Content: content})
 		case RoleToolResult:
 			part := provider.Part{
 				Type:       provider.PartToolResult,
 				ToolCallID: m.ToolCallID,
-				ToolName:   m.ToolName,
+				ToolName:   cmp.Or(called[m.ToolCallID], m.ToolName),
 				ToolOutput: toolOutputText(m),
 			}
 			if n := len(out); n > 0 && out[n-1].Role == provider.RoleTool {

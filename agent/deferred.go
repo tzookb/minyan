@@ -19,6 +19,24 @@ import (
 // native tool search. Its calls run through the same hooks and events as any other tool.
 const ToolSearchName = "tool_search"
 
+// CallToolName is the tool the model runs found tools through with LoadInResult. The loop unwraps
+// its calls, so hooks, events and tool results carry the name and arguments of the real tool.
+const CallToolName = "call_tool"
+
+// DeferredLoading is how the loop's own search makes the tools it finds callable.
+type DeferredLoading string
+
+const (
+	// LoadInResult is the default. The search result carries the definitions of the tools it
+	// found and the model runs them through CallToolName. The tool list never changes, so the
+	// prompt cache survives every search, on every vendor.
+	LoadInResult DeferredLoading = "result"
+	// LoadInToolList adds found tools to the tool list of the next request, so the model calls
+	// them like any other tool. Each search that finds new tools invalidates the prompt cache
+	// once, from the tool list on.
+	LoadInToolList DeferredLoading = "tool-list"
+)
+
 const (
 	// maxSearchResults caps how many tools one built-in search loads.
 	maxSearchResults = 5
@@ -37,7 +55,9 @@ type ToolSearchDetails struct {
 	Loaded []string `json:"loaded"`
 }
 
-var errToolSearchReserved = errors.New("a tool named " + ToolSearchName + " cannot be combined with deferred tools: the name is used to search them")
+func errReserved(name string) error {
+	return errors.New("a tool named " + name + " cannot be combined with deferred tools: the loop adds its own")
+}
 
 // planTools decides which tool definitions a request carries, and adapts replayed vendor search
 // results to them. msgs is what the model is about to see, so a search that was pruned from it
@@ -48,9 +68,12 @@ func planTools(tools []Tool, msgs []Message, cfg LoopConfig) ([]Tool, *provider.
 	if len(deferred) > 0 && cfg.NativeToolSearch != nil {
 		native = cfg.NativeToolSearch(cfg.Model)
 	}
+	inList := cfg.DeferredLoading == LoadInToolList
 	if len(deferred) > 0 && native == nil {
-		if _, ok := findTool(tools, ToolSearchName); ok {
-			return nil, nil, nil, errToolSearchReserved
+		for _, name := range []string{ToolSearchName, CallToolName} {
+			if _, ok := findTool(tools, name); ok && (name == ToolSearchName || !inList) {
+				return nil, nil, nil, errReserved(name)
+			}
 		}
 	}
 
@@ -71,7 +94,13 @@ func planTools(tools []Tool, msgs []Message, cfg LoopConfig) ([]Tool, *provider.
 		}
 	}
 	if len(deferred) > 0 {
-		out = append(out, newToolSearch(deferred, cfg.SearchTools))
+		out = append(out, newToolSearch(deferred, cfg.SearchTools, inList))
+		if !inList {
+			out = append(out, newCallTool())
+		}
+	}
+	if !inList {
+		return out, nil, adaptServerCalls(msgs, tools, false), nil
 	}
 	// Loaded tools go last, in the order they were loaded, so earlier definitions never move.
 	for _, name := range loaded {
@@ -148,13 +177,13 @@ func searchDetails(v any) ToolSearchDetails {
 	return d
 }
 
-func newToolSearch(deferred []Tool, search SearchToolsFunc) Tool {
+func newToolSearch(deferred []Tool, search SearchToolsFunc, inList bool) Tool {
 	if search == nil {
 		search = rankTools
 	}
 	return Tool{
 		Name:        ToolSearchName,
-		Description: searchDescription(deferred),
+		Description: searchDescription(deferred, inList),
 		Parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"Tool names, or keywords for what you need to do"}},"required":["query"],"additionalProperties":false}`),
 		Execute: func(ctx context.Context, _ string, args json.RawMessage, _ func(ToolResult)) (ToolResult, error) {
 			var in struct {
@@ -175,19 +204,88 @@ func newToolSearch(deferred []Tool, search SearchToolsFunc) Tool {
 					continue
 				}
 				d.Loaded = append(d.Loaded, name)
-				fmt.Fprintf(&b, "\n- %s: %s", t.Name, t.Description)
+				if inList {
+					fmt.Fprintf(&b, "\n- %s: %s", t.Name, t.Description)
+				} else {
+					b.WriteString("\n" + definitionLine(t))
+				}
 			}
 			if len(d.Loaded) == 0 {
 				return TextResult("No tools matched. Try other keywords or an exact tool name.", d), nil
 			}
-			return TextResult("These tools are now available to call:"+b.String(), d), nil
+			if inList {
+				return TextResult("These tools are now available to call:"+b.String(), d), nil
+			}
+			return TextResult("Run one of these tools with "+CallToolName+`: {"name": "<tool name>", "arguments": {...}}. The arguments must match the tool's parameters schema.`+"\n"+b.String(), d), nil
 		},
 	}
 }
 
-func searchDescription(deferred []Tool) string {
+// definitionLine is a tool definition as the model reads it in a search result.
+func definitionLine(t Tool) string {
+	params := t.Parameters
+	if !json.Valid(params) {
+		params = json.RawMessage(`{"type":"object"}`)
+	}
+	b, _ := json.Marshal(struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		Parameters  json.RawMessage `json:"parameters"`
+	}{t.Name, t.Description, params})
+	return string(b)
+}
+
+// newCallTool is the fixed tool that found tools run through. Its own Execute only answers calls
+// the loop could not unwrap.
+func newCallTool() Tool {
+	return Tool{
+		Name:        CallToolName,
+		Description: "Run a tool that " + ToolSearchName + " found. Pass the tool's name and its arguments as the tool's parameters schema describes them.",
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"Exact tool name from a ` + ToolSearchName + ` result"},"arguments":{"type":"object","description":"Arguments for that tool"}},"required":["name","arguments"],"additionalProperties":false}`),
+		Execute: func(_ context.Context, _ string, args json.RawMessage, _ func(ToolResult)) (ToolResult, error) {
+			var in struct {
+				Name string `json:"name"`
+			}
+			_ = json.Unmarshal(args, &in)
+			return ToolResult{}, fmt.Errorf("unknown tool %q: find tools with %s and pass the exact name", in.Name, ToolSearchName)
+		},
+	}
+}
+
+// unwrapCall turns a CallToolName call into a call of the tool it names, keeping the call ID.
+// A call that names no known tool is returned as it is and fails in newCallTool.
+func unwrapCall(tc ToolCall, tools []Tool) ToolCall {
+	if tc.Name != CallToolName {
+		return tc
+	}
+	if _, own := findTool(tools, CallToolName); own {
+		return tc
+	}
+	var in struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if json.Unmarshal(tc.Arguments, &in) != nil {
+		return tc
+	}
+	if _, ok := findTool(tools, in.Name); !ok {
+		return tc
+	}
+	// Some models send the arguments as a JSON string.
+	var quoted string
+	if json.Unmarshal(in.Arguments, &quoted) == nil {
+		in.Arguments = json.RawMessage(quoted)
+	}
+	return ToolCall{ID: tc.ID, Name: in.Name, Arguments: in.Arguments}
+}
+
+func searchDescription(deferred []Tool, inList bool) string {
 	var b strings.Builder
-	b.WriteString("Search for more tools and load them. The tools below exist but cannot be called until a search loads them; found tools are available from your next step.\n")
+	if inList {
+		b.WriteString("Search for more tools and load them. The tools below exist but cannot be called until a search loads them; found tools are available from your next step.\n")
+	} else {
+		b.WriteString("Search for more tools. The tools below exist, but only by name: a search returns their definitions, and you then run them with " + CallToolName + ".\n")
+	}
 	for i, t := range deferred {
 		if b.Len()+len(t.Name) > maxNameListBytes {
 			fmt.Fprintf(&b, "\n(and %d more)", len(deferred)-i)

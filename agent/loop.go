@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -299,6 +300,10 @@ type prepared struct {
 }
 
 func executeToolCalls(ctx context.Context, c *Context, msg Message, calls []ToolCall, cfg LoopConfig, emit EventSink) ([]Message, bool) {
+	calls = slices.Clone(calls)
+	for i, tc := range calls {
+		calls[i] = unwrapCall(tc, c.Tools)
+	}
 	sequential := cfg.ToolExecution == Sequential
 	for _, tc := range calls {
 		if t, ok := findTool(c.Tools, tc.Name); ok && t.ExecutionMode == Sequential {
@@ -391,8 +396,13 @@ func prepareCall(ctx context.Context, c *Context, msg Message, tc ToolCall, cfg 
 		return prepared{}, imm("Operation aborted")
 	}
 	tool, ok := findTool(c.Tools, tc.Name)
-	if deferred := deferredTools(c.Tools); !ok && tc.Name == ToolSearchName && len(deferred) > 0 {
-		tool, ok = newToolSearch(deferred, cfg.SearchTools), true
+	if deferred := deferredTools(c.Tools); !ok && len(deferred) > 0 {
+		switch tc.Name {
+		case ToolSearchName:
+			tool, ok = newToolSearch(deferred, cfg.SearchTools, cfg.DeferredLoading == LoadInToolList), true
+		case CallToolName:
+			tool, ok = newCallTool(), true
+		}
 	}
 	if !ok {
 		return prepared{}, imm(fmt.Sprintf("Tool %s not found", tc.Name))
@@ -405,7 +415,12 @@ func prepareCall(ctx context.Context, c *Context, msg Message, tc ToolCall, cfg 
 		args = tool.PrepareArguments(args)
 	}
 	if err := ValidateArgs(tool.Parameters, args); err != nil {
-		return prepared{}, imm(fmt.Sprintf("Validation failed for tool %q:\n%s\n\nReceived arguments:\n%s", tool.Name, err, string(args)))
+		text := fmt.Sprintf("Validation failed for tool %q:\n%s\n\nReceived arguments:\n%s", tool.Name, err, string(args))
+		if tool.Deferred {
+			// The model may be calling it without having seen its definition.
+			text += "\n\nParameters schema:\n" + string(tool.Parameters)
+		}
+		return prepared{}, imm(text)
 	}
 	for _, hook := range cfg.BeforeToolCall {
 		if hook == nil {

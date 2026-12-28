@@ -41,7 +41,83 @@ func toolNames(tools []Tool) string {
 	return strings.Join(out, " ")
 }
 
-func TestDeferredFallback(t *testing.T) {
+// The default: the tool list never changes, the search result carries the definitions, and
+// call_tool runs as the tool it names.
+func TestDeferredLoadInResult(t *testing.T) {
+	s := &scripted{replies: []Message{
+		{StopReason: StopToolUse, Content: Parts{toolCall("1", ToolSearchName, `{"query":"weather"}`)}},
+		{StopReason: StopToolUse, Content: Parts{toolCall("2", CallToolName, `{"name":"get_weather","arguments":{"city":"SF"}}`)}},
+		{StopReason: StopToolUse, Content: Parts{
+			toolCall("3", CallToolName, `{"name":"create_invoice","arguments":"{\"city\":\"SF\"}"}`), // arguments as a string
+			toolCall("4", CallToolName, `{"name":"get_weather","arguments":{}}`),
+			toolCall("5", CallToolName, `{"name":"nope","arguments":{}}`),
+		}},
+		{StopReason: StopStop, Content: Parts{textPart("done")}},
+	}}
+	var hooked, events []string
+	cfg := LoopConfig{Stream: s.fn, BeforeToolCall: []BeforeToolCallHook{func(_ context.Context, c ToolCallContext) *BeforeToolCallResult {
+		hooked = append(hooked, c.ToolCall.Name+string(c.Args))
+		return nil
+	}}}
+	out := RunLoop(context.Background(), []Message{UserText("hi")}, &Context{Tools: deferredSet()}, cfg, func(e Event) {
+		if e.Type == EventToolExecutionStart {
+			events = append(events, e.ToolName)
+		}
+	})
+
+	for i, r := range s.requests {
+		if got := toolNames(r.Tools); got != "read tool_search call_tool" {
+			t.Errorf("request %d tools = %q", i, got)
+		}
+		if r.Tools[1].Description != s.requests[0].Tools[1].Description {
+			t.Errorf("request %d: search tool description changed", i)
+		}
+	}
+	search := out[2].Text()
+	if !strings.Contains(search, `{"name":"get_weather","description":"Current weather for a city","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}`) || strings.Contains(search, "create_invoice") {
+		t.Errorf("search result: %s", search)
+	}
+	if out[4].ToolName != "get_weather" || out[4].ToolCallID != "2" || out[4].Text() != "get_weather ran" {
+		t.Errorf("call_tool did not run the tool: %+v", out[4])
+	}
+	if out[6].Text() != "create_invoice ran" {
+		t.Errorf("string arguments: %+v", out[6])
+	}
+	if !out[7].IsError || !strings.Contains(out[7].Text(), "Parameters schema") {
+		t.Errorf("bad arguments should come back with the schema: %+v", out[7])
+	}
+	if !out[8].IsError || out[8].ToolName != CallToolName || !strings.Contains(out[8].Text(), `unknown tool "nope"`) {
+		t.Errorf("unknown tool: %+v", out[8])
+	}
+	if got := strings.Join(hooked, " "); got != `tool_search{"query":"weather"} get_weather{"city":"SF"} create_invoice{"city":"SF"} call_tool{"name":"nope","arguments":{}}` {
+		t.Errorf("hooks saw %s", got)
+	}
+	if got := strings.Join(events, " "); got != "tool_search get_weather create_invoice get_weather call_tool" {
+		t.Errorf("events: %s", got)
+	}
+	// The vendor gets the result under the name the model called.
+	sent := s.requests[2].Messages
+	if p := sent[len(sent)-1].Content[0]; p.ToolName != CallToolName || p.ToolCallID != "2" {
+		t.Errorf("result sent as %q", p.ToolName)
+	}
+}
+
+func TestCallToolNameIsReserved(t *testing.T) {
+	own := stubTool(CallToolName, "mine", false)
+	tools := append(deferredSet(), own)
+	if _, _, _, err := planTools(tools, nil, LoopConfig{}); err == nil {
+		t.Error("want an error with LoadInResult")
+	}
+	got, _, _, err := planTools(tools, nil, LoopConfig{DeferredLoading: LoadInToolList})
+	if err != nil || toolNames(got) != "read call_tool tool_search" {
+		t.Errorf("tool-list mode: %q %v", toolNames(got), err)
+	}
+	if tc := (ToolCall{Name: CallToolName, Arguments: json.RawMessage(`{"name":"read","arguments":{}}`)}); unwrapCall(tc, tools).Name != CallToolName {
+		t.Error("the app's own call_tool must not be unwrapped")
+	}
+}
+
+func TestDeferredLoadInToolList(t *testing.T) {
 	s := &scripted{replies: []Message{
 		{StopReason: StopToolUse, Content: Parts{toolCall("1", ToolSearchName, `{"query":"weather"}`)}},
 		{StopReason: StopToolUse, Content: Parts{toolCall("2", "get_weather", `{"city":"SF"}`)}},
@@ -49,7 +125,7 @@ func TestDeferredFallback(t *testing.T) {
 		{StopReason: StopStop, Content: Parts{textPart("done")}},
 	}}
 	var hooked []string
-	cfg := LoopConfig{Stream: s.fn, BeforeToolCall: []BeforeToolCallHook{func(_ context.Context, c ToolCallContext) *BeforeToolCallResult {
+	cfg := LoopConfig{Stream: s.fn, DeferredLoading: LoadInToolList, BeforeToolCall: []BeforeToolCallHook{func(_ context.Context, c ToolCallContext) *BeforeToolCallResult {
 		hooked = append(hooked, c.ToolCall.Name)
 		return nil
 	}}}
@@ -95,7 +171,7 @@ func TestDeferredFallback(t *testing.T) {
 		msgs []Message
 		want string
 	}{{saved, want[3]}, {saved[5:], "read tool_search create_invoice"}, {nil, want[0]}} {
-		tools, _, _, err := planTools(deferredSet(), tt.msgs, LoopConfig{})
+		tools, _, _, err := planTools(deferredSet(), tt.msgs, LoopConfig{DeferredLoading: LoadInToolList})
 		if err != nil || toolNames(tools) != tt.want {
 			t.Errorf("resumed with %q (%v), want %q", toolNames(tools), err, tt.want)
 		}
@@ -108,7 +184,7 @@ func TestDeferredDirectCallLoadsTool(t *testing.T) {
 		{StopReason: StopToolUse, Content: Parts{toolCall("1", "get_weather", `{}`)}},
 		{StopReason: StopStop, Content: Parts{textPart("done")}},
 	}}
-	out := RunLoop(context.Background(), []Message{UserText("hi")}, &Context{Tools: deferredSet()}, LoopConfig{Stream: s.fn}, nil)
+	out := RunLoop(context.Background(), []Message{UserText("hi")}, &Context{Tools: deferredSet()}, LoopConfig{Stream: s.fn, DeferredLoading: LoadInToolList}, nil)
 	if !out[2].IsError || !strings.Contains(out[2].Text(), "Validation failed") {
 		t.Errorf("want validation error, got %+v", out[2])
 	}
@@ -123,7 +199,7 @@ func TestSearchToolsOverride(t *testing.T) {
 			{StopReason: StopToolUse, Content: Parts{toolCall("1", ToolSearchName, `{"query":"q"}`)}},
 			{StopReason: StopStop, Content: Parts{textPart("done")}},
 		}}
-		out := RunLoop(context.Background(), []Message{UserText("hi")}, &Context{Tools: deferredSet()}, LoopConfig{Stream: s.fn, SearchTools: search}, nil)
+		out := RunLoop(context.Background(), []Message{UserText("hi")}, &Context{Tools: deferredSet()}, LoopConfig{Stream: s.fn, SearchTools: search, DeferredLoading: LoadInToolList}, nil)
 		return out[2], toolNames(s.requests[1].Tools)
 	}
 	res, tools := run(func(_ context.Context, q string, d []Tool) ([]string, error) {
@@ -185,7 +261,7 @@ func TestRankTools(t *testing.T) {
 	if got, _ := rankTools(context.Background(), "tool", many); len(got) != maxSearchResults {
 		t.Errorf("got %d results, want %d", len(got), maxSearchResults)
 	}
-	if d := searchDescription(many); len(d) > maxNameListBytes+50 || !strings.Contains(d, "more)") {
+	if d := searchDescription(many, false); len(d) > maxNameListBytes+50 || !strings.Contains(d, "more)") {
 		t.Errorf("name list is not capped: %d bytes", len(d))
 	}
 }
@@ -289,7 +365,7 @@ func TestNativeToolSearchClaude(t *testing.T) {
 	}
 
 	// Another vendor takes over: the search blocks go, the tool stays loaded.
-	tools, search, sent, err := planTools(deferredSet(), msgs, LoopConfig{})
+	tools, search, sent, err := planTools(deferredSet(), msgs, LoopConfig{DeferredLoading: LoadInToolList})
 	if err != nil || search != nil || toolNames(tools) != "read tool_search get_weather" {
 		t.Errorf("after switching: tools %q search %v err %v", toolNames(tools), search, err)
 	}
