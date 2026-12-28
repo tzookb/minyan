@@ -9,9 +9,9 @@ import (
 	"sync"
 
 	"github.com/tzookb/pi-go/agent"
+	"github.com/tzookb/pi-go/examples/internal/trace"
 	"github.com/tzookb/pi-go/prompt"
 	"github.com/tzookb/pi-go/tools/coding"
-	"github.com/zendev-sh/goai/provider"
 	"github.com/zendev-sh/goai/provider/anthropic"
 )
 
@@ -37,7 +37,7 @@ func main() {
 		}),
 		Tools: codingTools,
 		Loop: agent.LoopConfig{
-			ConvertToLLM: logContext,
+			ConvertToLLM: trace.Requests, // print every request sent to the model
 			BeforeToolCall: []agent.BeforeToolCallHook{
 				blockRmRf,
 				// add more hooks here
@@ -50,40 +50,13 @@ func main() {
 	// injects it after that tool's result, before the next LLM call.
 	var steerOnce sync.Once
 
+	a.Subscribe(trace.Print)
 	a.Subscribe(func(e agent.Event) {
-		switch e.Type {
-		case agent.EventMessageEnd:
-			switch e.Message.Role {
-			case agent.RoleUser:
-				fmt.Printf("\n[user] %s\n", e.Message.Text())
-			case agent.RoleAssistant:
-				fmt.Printf("\n[llm] stop=%s usage=%v\n", e.Message.StopReason, e.Message.Usage)
-				if e.Message.ErrorMessage != "" {
-					fmt.Printf("[llm] error: %s\n", e.Message.ErrorMessage)
-				}
-			case agent.RoleToolResult:
-				fmt.Printf("[tool-result] %s error=%v\n%s\n", e.Message.ToolName, e.Message.IsError, truncate(e.Message.Text(), 500))
-			}
-		case agent.EventMessageUpdate:
-			if e.AssistantEvent != nil && e.AssistantEvent.Type == "text_delta" {
-				fmt.Print(e.AssistantEvent.Delta)
-			}
-		case agent.EventToolExecutionStart:
-			fmt.Printf("\n[tool-start] %s %s\n", e.ToolName, e.Args)
+		if e.Type == agent.EventToolExecutionStart {
 			steerOnce.Do(func() {
 				fmt.Println("[steer] and whoami")
 				a.Steer(agent.UserText("and whoami"))
 			})
-		case agent.EventToolExecutionEnd:
-			var ms int64
-			if e.DurationMs != nil {
-				ms = *e.DurationMs
-			}
-			fmt.Printf("\n[tool-end] %s %dms error=%v\n", e.ToolName, ms, e.IsError)
-		case agent.EventAgentStart:
-			fmt.Println("------start------")
-		case agent.EventAgentEnd:
-			fmt.Println("------end------")
 		}
 	})
 
@@ -102,35 +75,3 @@ func blockRmRf(ctx context.Context, c agent.ToolCallContext) *agent.BeforeToolCa
 	}
 	return nil
 }
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + fmt.Sprintf("... (%d more bytes)", len(s)-n)
-}
-
-// logContext wraps the default conversion and prints exactly which messages go to the LLM
-// on every call, so you can verify the full transcript is sent.
-func logContext(msgs []agent.Message) []provider.Message {
-	out := agent.DefaultConvertToLLM(msgs)
-	fmt.Printf("\n===== LLM request: %d messages =====\n", len(out))
-	for i, m := range out {
-		for _, p := range m.Content {
-			var body string
-			switch {
-			case p.Text != "":
-				body = p.Text
-			case p.ToolOutput != "":
-				body = "result: " + p.ToolOutput
-			case len(p.ToolInput) > 0:
-				body = "call " + p.ToolName + " " + string(p.ToolInput)
-			}
-			fmt.Printf("  #%d %-9s %-12s %s\n", i, m.Role, p.Type, oneLine(truncate(body, 80)))
-		}
-	}
-	fmt.Println("=====================================")
-	return out
-}
-
-func oneLine(s string) string { return strings.ReplaceAll(s, "\n", "\\n") }

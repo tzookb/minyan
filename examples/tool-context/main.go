@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/tzookb/pi-go/agent"
+	"github.com/tzookb/pi-go/examples/internal/trace"
 	"github.com/zendev-sh/goai/provider/anthropic"
 )
 
@@ -101,20 +102,7 @@ func main() {
 	for _, u := range []User{{ID: "u1", Name: "Dana"}, {ID: "u2", Name: "Sam", Admin: true}} {
 		fmt.Printf("=== as %s (admin=%v)\n", u.Name, u.Admin)
 		a := newAgent()
-		a.Subscribe(func(e agent.Event) {
-			switch e.Type {
-			case agent.EventMessageUpdate:
-				if e.AssistantEvent != nil && e.AssistantEvent.Type == "text_delta" {
-					fmt.Print(e.AssistantEvent.Delta)
-				}
-			case agent.EventToolExecutionEnd:
-				if e.Result != nil {
-					fmt.Printf("\n[%s] %s\n", e.ToolName, agent.Message{Content: e.Result.Content}.Text())
-				}
-			case agent.EventAgentEnd:
-				fmt.Println()
-			}
-		})
+		a.Subscribe(trace.Print)
 		ctx := WithUser(context.Background(), u)
 		if err := a.Prompt(ctx, agent.UserText("What are my orders? Then show me all orders in the shop.")); err != nil {
 			log.Fatal(err)

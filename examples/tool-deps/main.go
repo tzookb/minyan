@@ -17,6 +17,7 @@ import (
 	"sync"
 
 	"github.com/tzookb/pi-go/agent"
+	"github.com/tzookb/pi-go/examples/internal/trace"
 	"github.com/zendev-sh/goai/provider/anthropic"
 )
 
@@ -85,18 +86,7 @@ func main() {
 		SystemPrompt: "You keep notes for the user with add_note and list_notes.",
 		Tools:        []agent.Tool{AddNoteTool(store), ListNotesTool(store)},
 	})
-	a.Subscribe(func(e agent.Event) {
-		switch e.Type {
-		case agent.EventMessageUpdate:
-			if e.AssistantEvent != nil && e.AssistantEvent.Type == "text_delta" {
-				fmt.Print(e.AssistantEvent.Delta)
-			}
-		case agent.EventToolExecutionStart:
-			fmt.Printf("\n[tool] %s %s\n", e.ToolName, e.Args)
-		case agent.EventAgentEnd:
-			fmt.Println()
-		}
-	})
+	a.Subscribe(trace.Print)
 
 	if err := a.Prompt(context.Background(), agent.UserText("Remember to buy milk and to call the bank, then show me my notes.")); err != nil {
 		log.Fatal(err)

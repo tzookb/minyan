@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 
 	"github.com/tzookb/pi-go/agent"
+	"github.com/tzookb/pi-go/examples/internal/trace"
 	"github.com/zendev-sh/goai/provider/anthropic"
 )
 
@@ -94,7 +95,7 @@ func main() {
 		SystemPrompt: "You are a support assistant. File tickets with create_ticket.",
 		Tools:        []agent.Tool{CreateTicketTool()},
 	})
-	a.Subscribe(printEvents)
+	a.Subscribe(trace.Print)
 
 	err := a.Prompt(context.Background(), agent.UserText(
 		"Customers can't log in since the last deploy, it's urgent, fix within 2 days. "+
@@ -104,22 +105,5 @@ func main() {
 	}
 	if msg := a.LastError(); msg != "" {
 		log.Fatal(msg)
-	}
-}
-
-func printEvents(e agent.Event) {
-	switch e.Type {
-	case agent.EventMessageUpdate:
-		if e.AssistantEvent != nil && e.AssistantEvent.Type == "text_delta" {
-			fmt.Print(e.AssistantEvent.Delta)
-		}
-	case agent.EventToolExecutionStart:
-		fmt.Printf("\n[tool] %s %s\n", e.ToolName, e.Args)
-	case agent.EventToolExecutionEnd:
-		if e.Result != nil {
-			fmt.Printf("[result] %s\n", agent.Message{Content: e.Result.Content}.Text())
-		}
-	case agent.EventAgentEnd:
-		fmt.Println()
 	}
 }
