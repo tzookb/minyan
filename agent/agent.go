@@ -50,7 +50,7 @@ type Options struct {
 	Loop LoopConfig
 }
 
-// Agent is pi's stateful Agent: it owns the transcript, runs one loop at a time, and exposes
+// Agent is the stateful wrapper around the loop: it owns the transcript, runs one loop at a time, and exposes
 // steering and follow-up queues so callers can add messages while a run is in flight.
 type Agent struct {
 	mu        sync.Mutex
@@ -277,7 +277,7 @@ func (a *Agent) run(ctx context.Context, start func(context.Context, *Context, L
 	cfg.GetFollowUpMessages = slices.Concat([]GetMessagesHook{func() []Message { a.mu.Lock(); defer a.mu.Unlock(); return a.followUp.drain() }}, cfg.GetFollowUpMessages)
 	var queued []Message
 	if cont {
-		// pi's continue(): when the last message is an assistant message, queued steering (then
+		// Continue: when the last message is an assistant message, queued steering (then
 		// follow-up) messages become the new prompt instead of failing.
 		if n := len(c.Messages); n > 0 && c.Messages[n-1].Role == RoleAssistant {
 			if queued = a.steering.drain(); len(queued) == 0 {

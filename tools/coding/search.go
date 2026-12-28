@@ -1,4 +1,4 @@
-package tools
+package coding
 
 import (
 	"bufio"
@@ -26,7 +26,7 @@ type GrepDetails struct {
 	LinesTruncated    bool        `json:"linesTruncated,omitempty"`
 }
 
-// Grep ports pi's grep tool. It uses ripgrep when installed (respecting .gitignore) and falls
+// Grep searches file contents. It uses ripgrep when installed (respecting .gitignore) and falls
 // back to a Go walker that skips .git and node_modules.
 func Grep(cwd string) agent.Tool {
 	const defaultLimit = 100
@@ -109,7 +109,7 @@ func Grep(cwd string) agent.Tool {
 	}
 }
 
-// grepCollector applies pi's limit rules: after the limit-th match, keep that match's trailing
+// grepCollector applies the match limit rules: after the limit-th match, keep that match's trailing
 // context and stop at the next match.
 type grepCollector struct {
 	limit, ctxLines   int
@@ -438,7 +438,7 @@ func matchGlob(re *regexp.Regexp, glob, rel string) bool {
 	return re.MatchString(rel)
 }
 
-// Find ports pi's find tool (pi uses fd; this uses `rg --files` when available).
+// Find finds files by glob (uses `rg --files` when available).
 func Find(cwd string) agent.Tool {
 	const defaultLimit = 1000
 	return agent.Tool{
@@ -529,12 +529,12 @@ func Find(cwd string) agent.Tool {
 	}
 }
 
-// Coding returns pi's default tool set (read, bash, edit, write).
-func Coding(cwd string) []agent.Tool {
+// Core returns read, bash, edit and write.
+func Core(cwd string) []agent.Tool {
 	return []agent.Tool{Read(cwd), Bash(cwd, BashOptions{}), EditTool(cwd), Write(cwd)}
 }
 
-// All returns every built-in tool.
+// All returns every tool in this package.
 func All(cwd string) []agent.Tool {
-	return append(Coding(cwd), Grep(cwd), Find(cwd), Ls(cwd))
+	return append(Core(cwd), Grep(cwd), Find(cwd), Ls(cwd))
 }

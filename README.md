@@ -1,128 +1,169 @@
-# gopi
+# Agent framework for Go
 
-A Go port of the core of [pi](https://github.com/earendil-works/pi) (the agent loop and the coding tools), built on [goai](https://github.com/zendev-sh/goai) for the LLM layer.
+A small framework for teams building AI apps in Go. It gives you an agent loop with tools, hooks,
+events and message queues, and no opinions about what your agent is for.
 
-| pi (TypeScript)                                | gopi                                  |
-|------------------------------------------------|---------------------------------------|
-| `packages/ai`                                  | goai (dependency)                     |
-| `packages/agent/src/agent-loop.ts`             | `agent/loop.go`                       |
-| `packages/agent/src/agent.ts`                  | `agent/agent.go`                      |
-| `packages/agent/src/types.ts`                  | `agent/types.go`                      |
-| `validateToolArguments`                        | `agent/schema.go`                     |
-| `coding-agent/src/core/tools/*`                | `tools/*`                             |
-| `coding-agent/src/core/system-prompt.ts`       | `prompt/prompt.go`                    |
-| `resource-loader.ts` (AGENTS.md discovery)     | `prompt.LoadContextFiles`             |
-| `core/extensions/*` (ExtensionAPI, runner)     | `extension/*`                         |
-| `core/agent-session.ts`                        | `runtime/session.go`                  |
-| `main.ts` / interactive mode                   | `cli/*`                               |
+**Nothing is on by default.** A plain agent has no system prompt and no tools. Everything you
+send to the model is something you added.
 
-## Patterns carried over
-
-- **The loop owns tool execution.** goai is called single-step (`WithMaxSteps(1)`), and tools are sent as definitions only. `agent/loop.go` mirrors `runLoop`: an inner loop over tool calls and steering, and an outer loop over follow-ups.
-- **Event protocol.** It emits the same events as pi: `agent_start/end`, `turn_start/end`, `message_start/update/end`, `tool_execution_start/update/end`. `message_update` carries `text_delta`, `thinking_delta` and `toolcall_start/delta/end`. `--mode json` prints them as JSONL.
-- **StreamFn contract.** The stream function never fails out of band. Errors and aborts come back as an assistant message with `stopReason` set to `error` or `aborted`.
-- **Tool execution.** Parallel is the default. Calls are prepared sequentially, then run concurrently. `tool_execution_end` is emitted in the order the calls finish, and result messages are emitted in source order. Setting a per-tool `ExecutionMode: Sequential` forces the whole batch to run sequentially.
-- **Hooks.** Every loop hook takes a list, and the hooks run in order: `BeforeToolCall`, `AfterToolCall`, `TransformContext`, `FinishTurn`, `PrepareNextTurn`, `GetSteeringMessages` and `GetFollowUpMessages`. A before hook can block a call (the first block wins) or rewrite its arguments. An after hook can override fields of the result. `TransformContext` hooks feed into each other. `FinishTurn` returns continue or end; all of these hooks run, and end wins over continue. `PrepareNextTurn` updates are merged. Steering and follow-up messages from all sources are joined. `Stream` and `ConvertToLLM` stay single functions.
-- **Safety rules.** If a turn stopped on `length`, every tool call in it fails without running, because its arguments may be truncated. A batch terminates early only when every result in it sets `Terminate`. Arguments are validated against the schema, and validation errors are returned to the model.
-- **Steering and follow-up queues.** Both default to `one-at-a-time` mode. `Continue()` on a transcript that ends with an assistant message drains the queues, the same as pi.
-- **Tools.** The tools keep pi's schemas, its 2000-line/50KB truncation, its continuation notices and its error strings. `edit` does multi-edit, fuzzy matching, uniqueness and overlap checks, and preserves BOM and CRLF. `bash` saves full output to a temp file when truncated and kills the process group on timeout or abort. `grep` and `find` use ripgrep when installed and fall back to a Go file walker.
-
-## Extensions
-
-pi's extension model is ported to Go. Extensions can be written in Go and compiled in, or run as separate processes in any language (there's a Python SDK in `sdk/python`). They can:
-
-- register tools, slash commands, flags, providers and message renderers
-- block or patch tool calls, and rewrite tool results
-- transform user input, the system prompt and the context sent to the model
-- add messages at the end of a turn and request another turn
-- ask the user questions through the UI
-
-See [EXTENSIONS.md](EXTENSIONS.md) and [PROTOCOL.md](PROTOCOL.md).
+The LLM layer is [goai](https://github.com/zendev-sh/goai), so any goai provider works
+(Anthropic, OpenAI, Google, Bedrock, Ollama, OpenRouter, and others).
 
 ```sh
-gopi -e examples/process/guard.py                 # load a process extension
-go run ./examples/custom-binary                   # gopi with Go extensions compiled in
+go get github.com/tzookb/pi-go
 ```
 
-## Configuration (no default provider)
-
-The settings are merged in this order, with later sources winning:
-
-1. `~/.gopi/config.json`
-2. `<project>/.gopi/config.json`
-3. `GOPI_PROVIDER`, `GOPI_MODEL`, `GOPI_BASE_URL` and `GOPI_THINKING`
-4. Flags
-
-If no provider and model are set, gopi exits with an error.
-
-```json
-{
-  "provider": "anthropic",
-  "model": "<model-id>",
-  "apiKeyEnv": "ANTHROPIC_API_KEY",
-  "maxOutputTokens": 16000,
-  "thinkingLevel": "medium",
-  "thinking": {
-    "low":    {"thinking": {"type": "enabled", "budgetTokens": 2048}},
-    "medium": {"thinking": {"type": "enabled", "budgetTokens": 8192}},
-    "high":   {"thinking": {"type": "enabled", "budgetTokens": 24000}}
-  },
-  "tools": ["read", "bash", "edit", "write", "grep", "find", "ls"]
-}
-```
-
-Supported providers are anthropic, openai, google, bedrock, ollama, openrouter, groq, xai, deepseek, mistral and compat. `compat` works with any OpenAI-compatible endpoint and needs `baseUrl`.
-
-- **API keys.** gopi reads the key from `apiKey` or `apiKeyEnv`. If neither is set, the provider's own environment variable applies, such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
-- **Bedrock.** Set `region`. Credentials come from AWS environment variables, or set `apiKeyEnv` to use a bearer token.
-- **Thinking.** Thinking options are provider-specific, so `thinking` maps each level to the `providerOptions` to send for it. For OpenAI, for example, use `{"reasoning_effort": "high"}`.
-
-## Usage
-
-```sh
-go install github.com/tzookb/pi-go/cmd/gopi@latest
-gopi                                  # interactive
-gopi -p "explain this repo"           # print the final answer
-gopi --mode json "run the tests"      # JSONL events
-echo "fix lint" | gopi -p             # prompt from stdin
-```
-
-In the interactive mode:
-
-- `/help` lists commands, including the ones extensions add. `/tools` lists or sets the active tools, and `/extensions` lists the loaded extensions.
-
-- While the agent is running, pressing Enter queues a steering message. A message starting with `>> text` is queued as a follow-up.
-- Ctrl+C aborts the current run.
-- `/reset` clears the conversation and `/quit` exits.
-
-## Library use
+## The smallest agent
 
 ```go
 a := agent.New(agent.Options{
-    Model:        anthropic.Chat("<model-id>"),
-    SystemPrompt: prompt.Build(prompt.Options{Tools: tools.Coding(cwd), Cwd: cwd}),
-    Tools:        tools.Coding(cwd),
+    Model: anthropic.Chat("claude-opus-5-5"), // reads ANTHROPIC_API_KEY
+})
+
+if err := a.Prompt(ctx, agent.UserText("Say hello in five words.")); err != nil {
+    log.Fatal(err)
+}
+msgs := a.Messages()
+fmt.Println(msgs[len(msgs)-1].Text())
+```
+
+That request carries one user message: no system prompt and no tool definitions.
+See [`examples/plain`](examples/plain).
+
+## Adding things
+
+Each capability is a field you set or a function you call.
+
+| You want | Add |
+|---|---|
+| A system prompt | `agent.Options{SystemPrompt: "..."}`, or `a.SetSystemPrompt(...)` later |
+| Tools | `agent.Options{Tools: []agent.Tool{...}}`, or `a.SetTools(...)` |
+| Earlier conversation | `agent.Options{Messages: ...}`, or `a.AppendMessages(...)` |
+| Reasoning | `agent.Options{ThinkingLevel: agent.ThinkingHigh}` |
+| Hooks | `agent.Options{Loop: agent.LoopConfig{...}}` (see below) |
+| Live output | `a.Subscribe(func(e agent.Event) {...})` |
+
+### Tools
+
+A tool is a struct: a name, a description, a JSON Schema and a function.
+
+```go
+weather := agent.Tool{
+    Name:        "get_weather",
+    Description: "Current weather for a city",
+    Parameters:  json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"}},"required":["city"],"additionalProperties":false}`),
+    Execute: func(ctx context.Context, id string, args json.RawMessage, _ func(agent.ToolResult)) (agent.ToolResult, error) {
+        var in struct{ City string `json:"city"` }
+        _ = json.Unmarshal(args, &in) // already validated against Parameters
+        return agent.TextResult("Sunny, 22°C in "+in.City, nil), nil
+    },
+}
+```
+
+- **Validation.** Arguments are checked against `Parameters` before `Execute` runs. A call that
+  fails validation never reaches `Execute`; the model gets the error back and can retry.
+- **Results.** `Content` goes to the model. `Details` is for your logs and UI and is never sent.
+  Set `IsError` to report a failure. If every result in a batch sets `Terminate`, the run stops.
+- **Execution.** Tool calls in one turn run in parallel by default. Set
+  `ExecutionMode: agent.Sequential` on a tool to run the batch one call at a time.
+
+Examples: [`tool-args`](examples/tool-args) (arguments and validation),
+[`tool-deps`](examples/tool-deps) (injecting dependencies like a DB or API client),
+[`tool-context`](examples/tool-context) (cancellation, progress updates).
+
+### Hooks
+
+`agent.LoopConfig` holds lists of hooks. Each list runs in order.
+
+| Hook | Runs | Can |
+|---|---|---|
+| `BeforeToolCall` | before each tool call | block the call (first block wins) or rewrite its arguments |
+| `AfterToolCall` | after each tool call | override fields of the result |
+| `TransformContext` | before each model call | prune, compact or inject messages; each hook gets the previous one's output |
+| `ConvertToLLM` | before each model call | control exactly which messages are sent (single function) |
+| `FinishTurn` | after each turn | continue or end the run (end wins) |
+| `PrepareNextTurn` | before the next turn | swap model, context or thinking level |
+| `GetSteeringMessages`, `GetFollowUpMessages` | between turns | feed in messages from your own sources |
+
+```go
+agent.New(agent.Options{
+    Model: model,
+    Tools: tools,
     Loop: agent.LoopConfig{
         BeforeToolCall: []agent.BeforeToolCallHook{
             func(ctx context.Context, c agent.ToolCallContext) *agent.BeforeToolCallResult {
-                if c.ToolCall.Name == "bash" && strings.Contains(string(c.Args), "rm -rf") {
-                    return &agent.BeforeToolCallResult{Block: true, Reason: "blocked by policy"}
+                if c.ToolCall.Name == "delete_account" {
+                    return &agent.BeforeToolCallResult{Block: true, Reason: "needs approval"}
                 }
                 return nil
             },
         },
     },
 })
-a.Subscribe(func(e agent.Event) { /* render */ })
-go a.Prompt(ctx, agent.UserText("add tests for config"))
-a.Steer(agent.UserText("use table-driven tests"))
-a.WaitForIdle()
 ```
 
-## Not ported
+See [`examples/agent-hooks`](examples/agent-hooks).
 
-- **Image attachments.** goai tool results are text-only.
-- **Sessions.** There's no JSONL session save or resume, and no session tree or compaction.
-- **Other pi features.** Skills, prompt templates, themes, packages, MCP, the TUI, RPC mode and OAuth logins are not included. EXTENSIONS.md lists the pi extension events that aren't ported yet.
-- **Model catalog.** There's no model catalog, cost tracking or tool-declaration diffing inside the transcript. Tools are sent with every request.
-- **Edit fuzzy matching.** It skips NFKC normalization, to avoid pulling in `golang.org/x/text`.
+### Events
+
+`Subscribe` receives every event of a run: `agent_start/end`, `turn_start/end`,
+`message_start/update/end` and `tool_execution_start/update/end`. `message_update` carries
+streaming deltas (`text_delta`, `thinking_delta`, `toolcall_*`). Every `Message` has a `Role`
+(`user`, `assistant`, `toolResult` or `custom`), so you can tell user input, model output and
+tool output apart. Subscribers run on the loop goroutine without the agent's lock held, so they
+can call `Steer`, `FollowUp` or `Abort`.
+
+### Steering and follow-ups
+
+While a run is in flight:
+
+- `a.Steer(msg)` adds a message after the current tool calls finish, before the next model call.
+- `a.FollowUp(msg)` adds a message after the run would otherwise end.
+- `a.Abort()` cancels the run. The aborted turn is still recorded.
+
+Errors never escape out of band: a failed or aborted model call comes back as an assistant
+message with `StopReason` set to `error` or `aborted`, and `a.LastError()` returns the message.
+
+## Optional packages
+
+These are separate packages. The core never imports them.
+
+### `prompt`: build a system prompt from parts
+
+```go
+sys := prompt.Build(prompt.Options{
+    Instructions: "You are a support assistant for Acme.",
+    Tools:        tools, // lists each tool's PromptSnippet and adds its PromptGuidelines
+    Guidelines:   []string{"Confirm the order id before refunding."},
+    Sections:     []prompt.Section{{Name: "policy", Body: refundPolicy}},
+})
+```
+
+It adds no text of its own: `prompt.Build(prompt.Options{})` returns `""`.
+
+### `tools/coding`: file and shell tools
+
+`read`, `write`, `edit`, `bash`, `grep`, `find` and `ls`, for agents that work on a codebase.
+Add the ones you want:
+
+```go
+agent.Options{Tools: coding.Core(cwd)} // read, bash, edit, write
+agent.Options{Tools: coding.All(cwd)}  // plus grep, find, ls
+agent.Options{Tools: []agent.Tool{coding.Read(cwd), coding.Grep(cwd)}}
+```
+
+Output is truncated to 2000 lines or 50KB, and `bash` saves the full output to a temp file when it
+truncates. `grep` and `find` use ripgrep when it's installed.
+
+## Lower level
+
+`agent.Agent` is a stateful wrapper that owns the transcript and the queues. To manage state
+yourself, call the loop directly with `agent.RunLoop` / `agent.RunLoopContinue`, a `Context` and
+a `LoopConfig`. To swap the model call, set `LoopConfig.Stream` (the default is `GoaiStream`).
+
+## Development
+
+```sh
+go test ./...
+ANTHROPIC_API_KEY=... go run ./examples/plain
+```

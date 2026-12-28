@@ -1,4 +1,4 @@
-package tools
+package coding
 
 import (
 	"context"
@@ -32,7 +32,7 @@ var fuzzyReplacer = strings.NewReplacer(
 	"\u2007", " ", "\u2008", " ", "\u2009", " ", "\u200A", " ", "\u202F", " ", "\u205F", " ", "\u3000", " ",
 )
 
-// normalizeForFuzzyMatch is pi's normalizer minus NFKC: trailing whitespace per line, smart
+// normalizeForFuzzyMatch normalizes, without NFKC: trailing whitespace per line, smart
 // quotes, unicode dashes and spaces. It never changes the number of lines.
 func normalizeForFuzzyMatch(s string) string {
 	lines := strings.Split(s, "\n")
@@ -48,7 +48,7 @@ type match struct {
 	newText       string
 }
 
-// ApplyEdits applies edits to LF-normalized content with pi's semantics: each oldText must match
+// ApplyEdits applies edits to LF-normalized content with these semantics: each oldText must match
 // exactly once in the original (exact first, then fuzzy), edits must not overlap, and the result
 // must differ from the input.
 func ApplyEdits(content string, edits []Edit, path string) (string, error) {
@@ -134,7 +134,7 @@ func applyMatches(s string, ms []match) string {
 }
 
 // applyFuzzy applies matches found in the normalized text, but only the lines they touch take
-// the normalized form; every other line keeps its original bytes (pi's widenReplacementsToLines).
+// the normalized form; every other line keeps its original bytes (widening replacements to whole lines).
 func applyFuzzy(orig, norm string, ms []match) string {
 	origLines := strings.Split(orig, "\n")
 	normLines := strings.Split(norm, "\n")
@@ -184,7 +184,7 @@ func applyFuzzy(orig, norm string, ms []match) string {
 	return b.String()
 }
 
-// EditTool ports pi's edit tool, including its legacy argument shims.
+// EditTool edits files by exact text replacement, including legacy argument shims.
 func EditTool(cwd string) agent.Tool {
 	return agent.Tool{
 		Name:          "edit",

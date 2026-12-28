@@ -1,5 +1,1 @@
-/gopi
 *.test
-.gopi/
-__pycache__/
-*.pyc

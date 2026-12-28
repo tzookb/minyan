@@ -9,7 +9,7 @@ import (
 	"github.com/zendev-sh/goai/provider"
 )
 
-// StreamEvent mirrors pi-ai's AssistantMessageEvent.
+// StreamEvent is one incremental event of a streaming assistant message.
 type StreamEvent struct {
 	Type       string   `json:"type"` // start, text_delta, thinking_delta, toolcall_start, toolcall_delta, toolcall_end, done, error
 	Delta      string   `json:"delta,omitempty"`
@@ -41,7 +41,7 @@ type StreamRequest struct {
 	Options       StreamOptions
 }
 
-// StreamFn streams one assistant message. Contract (same as pi): it must not fail out of band.
+// StreamFn streams one assistant message. Contract: it must not fail out of band.
 // Failures are encoded in the returned message with StopReason error or aborted and
 // ErrorMessage set. onEvent is called synchronously for every event.
 type StreamFn func(ctx context.Context, model provider.LanguageModel, req StreamRequest, onEvent func(StreamEvent)) Message

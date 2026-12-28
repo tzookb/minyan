@@ -1,4 +1,4 @@
-package tools
+package coding
 
 import (
 	"context"
@@ -23,7 +23,7 @@ type ReadDetails struct {
 	Truncation *Truncation `json:"truncation,omitempty"`
 }
 
-// Read ports pi's read tool.
+// Read reads a file, with line offsets and truncation.
 func Read(cwd string) agent.Tool {
 	return agent.Tool{
 		Name:  "read",
@@ -108,7 +108,7 @@ func Read(cwd string) agent.Tool {
 	}
 }
 
-// Write ports pi's write tool.
+// Write creates or overwrites a file.
 func Write(cwd string) agent.Tool {
 	return agent.Tool{
 		Name:             "write",
@@ -145,7 +145,7 @@ func Write(cwd string) agent.Tool {
 	}
 }
 
-// Ls ports pi's ls tool.
+// Ls lists a directory.
 func Ls(cwd string) agent.Tool {
 	const defaultLimit = 500
 	return agent.Tool{

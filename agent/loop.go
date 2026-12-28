@@ -11,7 +11,7 @@ import (
 	"github.com/zendev-sh/goai/provider"
 )
 
-// RunLoop starts a run with new prompt messages (pi's runAgentLoop). The prompts are appended
+// RunLoop starts a run with new prompt messages. The prompts are appended
 // to the context and announced with message events. It returns the messages added by the run.
 // ctx cancellation aborts the run; the aborted turn is still recorded.
 func RunLoop(ctx context.Context, prompts []Message, c *Context, cfg LoopConfig, emit EventSink) []Message {
@@ -30,8 +30,8 @@ func RunLoop(ctx context.Context, prompts []Message, c *Context, cfg LoopConfig,
 	return newMessages
 }
 
-// RunLoopContinue continues from the current context without a new message (pi's
-// runAgentLoopContinue). The last message must not be an assistant message.
+// RunLoopContinue continues from the current context without a new message.
+// The last message must not be an assistant message.
 func RunLoopContinue(ctx context.Context, c *Context, cfg LoopConfig, emit EventSink) ([]Message, error) {
 	if len(c.Messages) == 0 {
 		return nil, errors.New("cannot continue: no messages in context")

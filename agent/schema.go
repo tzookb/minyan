@@ -10,7 +10,7 @@ import (
 
 // ValidateArgs checks args against the subset of JSON Schema that tool parameters use:
 // type, properties, required, items, enum, additionalProperties=false. Unknown keywords are
-// ignored. Errors list every failing path, like pi's validator, so the model can self-correct.
+// ignored. Errors list every failing path so the model can self-correct.
 func ValidateArgs(schema, args json.RawMessage) error {
 	if len(schema) == 0 {
 		return nil

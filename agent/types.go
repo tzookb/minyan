@@ -1,5 +1,4 @@
-// Package agent is a Go port of pi's agent runtime (packages/agent): a provider-agnostic
-// loop that streams assistant turns, executes tool calls, and supports steering and
+// Package agent is the core of the framework: a provider-agnostic loop that streams assistant turns, executes tool calls, and supports steering and
 // follow-up queues. The LLM layer is goai; the loop only depends on the StreamFn contract.
 package agent
 
@@ -34,7 +33,7 @@ const (
 	StopAborted StopReason = "aborted"
 )
 
-// ThinkingLevel mirrors pi's reasoning levels. The default stream function maps it to
+// ThinkingLevel is a provider-neutral reasoning level. The default stream function maps it to
 // provider options when the provider supports it.
 type ThinkingLevel string
 
@@ -46,7 +45,7 @@ const (
 	ThinkingHigh    ThinkingLevel = "high"
 )
 
-// Message is pi's AgentMessage. Content reuses goai parts so assistant messages replay
+// Message is one transcript entry. Content reuses goai parts so assistant messages replay
 // provider-native metadata (reasoning signatures, thought signatures) unchanged.
 type Message struct {
 	Role    Role  `json:"role"`
@@ -132,7 +131,7 @@ const (
 	Sequential ExecutionMode = "sequential"
 )
 
-// Tool is pi's AgentTool.
+// Tool is a function the model can call.
 type Tool struct {
 	Name        string
 	Label       string
@@ -143,9 +142,9 @@ type Tool struct {
 	PrepareArguments func(json.RawMessage) json.RawMessage
 	// ExecutionMode overrides the loop's mode for this tool. Empty uses the loop default.
 	ExecutionMode ExecutionMode
-	// PromptSnippet is the one-line description listed in the system prompt.
-	PromptSnippet string
-	// PromptGuidelines are rule bullets added to the system prompt when the tool is active.
+	// PromptSnippet and PromptGuidelines are optional text for the system prompt. The loop never
+	// adds them itself; prompt.Build uses them when you pass the tool in prompt.Options.Tools.
+	PromptSnippet    string
 	PromptGuidelines []string
 	// Execute runs the call. Return an error or a result with IsError; do not only describe the
 	// failure in Content. onUpdate streams partial results and is ignored after Execute returns.
@@ -153,7 +152,7 @@ type Tool struct {
 }
 
 // BeforeToolCallResult blocks a call when Block is set. A non-nil Args replaces the call's
-// arguments for execution (not re-validated, as in pi).
+// arguments for execution (not re-validated).
 type BeforeToolCallResult struct {
 	Block     bool
 	Reason    string
@@ -232,7 +231,7 @@ type Context struct {
 	Tools        []Tool
 }
 
-// LoopConfig is pi's AgentLoopConfig.
+// LoopConfig configures one run of the loop: model, stream options and hooks.
 type LoopConfig struct {
 	Model         provider.LanguageModel
 	ThinkingLevel ThinkingLevel

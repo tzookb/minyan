@@ -1,6 +1,6 @@
-// Package tools ports pi's built-in coding tools (read, write, edit, bash, grep, find, ls)
-// with the same contracts: identical schemas, truncation limits and model-facing messages.
-package tools
+// Package coding provides opt-in tools for coding agents: read, write, edit, bash, grep, find
+// and ls. Nothing in the framework imports it; add the tools you want to agent.Options.Tools.
+package coding
 
 import (
 	"encoding/json"
@@ -133,7 +133,7 @@ func TruncateLine(line string, max int) (string, bool) {
 	return string(r[:max]) + "... [truncated]", true
 }
 
-// FormatSize renders bytes like pi.
+// FormatSize renders a byte count in human-readable form.
 func FormatSize(b int) string {
 	switch {
 	case b < 1024:
@@ -146,7 +146,7 @@ func FormatSize(b int) string {
 }
 
 // ResolvePath resolves a model-supplied path against cwd: strips a leading '@', expands '~',
-// and normalizes unicode spaces the way pi does.
+// and normalizes unicode spaces.
 func ResolvePath(p, cwd string) string {
 	p = strings.TrimPrefix(p, "@")
 	p = strings.Map(func(r rune) rune {

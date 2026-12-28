@@ -1,4 +1,4 @@
-package tools
+package coding
 
 import (
 	"context"
@@ -32,7 +32,7 @@ type BashOptions struct {
 	Env []string
 }
 
-// Bash ports pi's bash tool: combined stdout/stderr, tail truncation with the full output saved
+// Bash runs shell commands: combined stdout/stderr, tail truncation with the full output saved
 // to a temp file, throttled streaming updates, process-group kill on timeout and abort.
 func Bash(cwd string, opts BashOptions) agent.Tool {
 	return agent.Tool{
@@ -88,7 +88,7 @@ func (o *outputBuffer) Write(p []byte) (int, error) {
 	if len(o.buf) > 2*DefaultMaxBytes {
 		// Spill everything to a temp file the first time output outgrows the window.
 		if o.file == nil {
-			if f, err := os.CreateTemp("", "gopi-bash-*.log"); err == nil {
+			if f, err := os.CreateTemp("", "agent-bash-*.log"); err == nil {
 				o.file = f
 				_, _ = f.Write(o.buf[:len(o.buf)-len(p)])
 			}
@@ -116,7 +116,7 @@ func (o *outputBuffer) snapshot(persist bool) (string, Truncation, string) {
 	path := ""
 	if t.Truncated {
 		if o.file == nil && persist {
-			if f, err := os.CreateTemp("", "gopi-bash-*.log"); err == nil {
+			if f, err := os.CreateTemp("", "agent-bash-*.log"); err == nil {
 				_, _ = f.Write(o.buf)
 				o.file = f
 			}
