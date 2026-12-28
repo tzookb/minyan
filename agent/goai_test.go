@@ -105,3 +105,30 @@ func TestGoaiStreamError(t *testing.T) {
 		t.Fatalf("want error message, got %+v", last)
 	}
 }
+
+// abortedModel streams the start of a reply, then ends the stream without an error or a finish
+// chunk once ctx is canceled, as the real providers do.
+type abortedModel struct{ chunkModel }
+
+func (m *abortedModel) DoStream(ctx context.Context, _ provider.GenerateParams) (*provider.StreamResult, error) {
+	ch := make(chan provider.StreamChunk)
+	go func() {
+		defer close(ch)
+		ch <- provider.StreamChunk{Type: provider.ChunkText, Text: "Once upon"}
+		<-ctx.Done()
+	}()
+	return &provider.StreamResult{Stream: ch}, nil
+}
+
+func TestGoaiStreamAbortedMidReply(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	msg := GoaiStream(ctx, &abortedModel{}, StreamRequest{Messages: DefaultConvertToLLM([]Message{UserText("hi")})}, func(e StreamEvent) {
+		if e.Type == "text_delta" {
+			cancel()
+		}
+	})
+	if msg.StopReason != StopAborted || msg.Text() != "Once upon" {
+		t.Fatalf("want an aborted message with the text so far, got %+v", msg)
+	}
+}

@@ -1,0 +1,286 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tzookb/pi-go/agent"
+	"github.com/tzookb/pi-go/examples/internal/faketools"
+	"github.com/zendev-sh/goai/provider"
+	"github.com/zendev-sh/goai/provider/anthropic"
+)
+
+// model is one choice in the model picker.
+type model struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	new  func(id string) provider.LanguageModel
+}
+
+// models lists what the user can pick; the first is the default. Any goai provider works here,
+// but reasoning is signed by the vendor that wrote it: to move one conversation between vendors,
+// drop the reasoning parts of earlier messages in a LoopConfig.TransformContext hook.
+var models = []model{
+	{"claude-opus-5-6", "Opus 5.6", claude},
+	{"claude-sonnet-5-6", "Sonnet 5.6", claude},
+	{"claude-haiku-5-5", "Haiku 5.5", claude},
+	{"claude-fable-5-2", "Fable 5.2", claude},
+}
+
+func claude(id string) provider.LanguageModel { return anthropic.Chat(id) }
+
+func findModel(id string) (model, bool) {
+	i := slices.IndexFunc(models, func(m model) bool { return m.ID == id })
+	if i < 0 {
+		return model{}, false
+	}
+	return models[i], true
+}
+
+var (
+	errNotFound     = errors.New("conversation not found")
+	errBusy         = errors.New("a reply is still in progress")
+	errUnknownModel = errors.New("unknown model")
+)
+
+// chat is one open conversation: an agent, and the file its transcript is saved to.
+type chat struct {
+	id    string
+	agent *agent.Agent
+	file  *os.File
+
+	mu      sync.Mutex // guards the fields below, and changing the model against starting a run
+	model   string
+	running bool
+}
+
+// update is what the page receives while a reply is being written.
+type update struct {
+	Type    string         `json:"type"` // text, thinking, message, error, done
+	Text    string         `json:"text,omitempty"`
+	Message *agent.Message `json:"message,omitempty"`
+}
+
+// setModel changes the model for the next prompt. The transcript stays, so the new model carries
+// on the same conversation. The change is saved as a message of its own.
+func (c *chat) setModel(id string) error {
+	m, ok := findModel(id)
+	if !ok {
+		return errUnknownModel
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.running {
+		return errBusy
+	}
+	if c.model == id {
+		return nil
+	}
+	msg := modelChangeMessage(id)
+	if err := appendMessage(c.file, msg); err != nil {
+		return err
+	}
+	if err := c.agent.AppendMessages(msg); err != nil {
+		return err
+	}
+	c.agent.SetModel(m.new(id))
+	c.model = id
+	return nil
+}
+
+// begin claims the conversation for one run; send releases it.
+func (c *chat) begin() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.running {
+		return errBusy
+	}
+	c.running = true
+	return nil
+}
+
+// send prompts the agent, saves every message as it finishes, and reports progress to emit. It
+// returns when the run ends.
+func (c *chat) send(ctx context.Context, text string, emit func(update)) {
+	unsubscribe := c.agent.Subscribe(func(e agent.Event) {
+		switch e.Type {
+		case agent.EventMessageUpdate:
+			if ae := e.AssistantEvent; ae != nil {
+				switch ae.Type {
+				case "text_delta":
+					emit(update{Type: "text", Text: ae.Delta})
+				case "thinking_delta":
+					emit(update{Type: "thinking", Text: ae.Delta})
+				}
+			}
+		case agent.EventMessageEnd:
+			// Fires once per message added to the transcript: user, assistant and tool result.
+			if err := appendMessage(c.file, *e.Message); err != nil {
+				emit(update{Type: "error", Text: "This message was not saved: " + err.Error()})
+			}
+			emit(update{Type: "message", Message: e.Message})
+		}
+	})
+	err := c.agent.Prompt(ctx, agent.UserText(text))
+	unsubscribe()
+
+	c.mu.Lock()
+	c.running = false
+	c.mu.Unlock()
+	if err != nil {
+		emit(update{Type: "error", Text: err.Error()})
+	}
+	emit(update{Type: "done"})
+}
+
+func (c *chat) state() (model string, running bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.model, c.running
+}
+
+// chats opens conversations on demand and keeps them open.
+type chats struct {
+	ctx    context.Context // canceled on shutdown; runs use it, not the request's context
+	dir    string
+	stream agent.StreamFn
+	runs   sync.WaitGroup
+
+	mu   sync.Mutex
+	open map[string]*chat
+}
+
+func newChats(ctx context.Context, dir string, stream agent.StreamFn) *chats {
+	return &chats{ctx: ctx, dir: dir, stream: stream, open: map[string]*chat{}}
+}
+
+func (s *chats) wait() { s.runs.Wait() }
+
+func (s *chats) path(id string) string { return filepath.Join(s.dir, id+".jsonl") }
+
+// create starts an empty conversation. Its id is the start time.
+func (s *chats) create(modelID string) (*chat, error) {
+	if _, ok := findModel(modelID); !ok {
+		return nil, errUnknownModel
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := time.Now().Format("20060102-150405.000")
+	f, err := os.OpenFile(s.path(id), os.O_CREATE|os.O_EXCL|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	first := modelChangeMessage(modelID)
+	if err := appendMessage(f, first); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return s.start(id, f, []agent.Message{first}), nil
+}
+
+var validID = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]*$`) // never a path
+
+// get returns an open conversation, or opens it from disk.
+func (s *chats) get(id string) (*chat, error) {
+	if !validID.MatchString(id) {
+		return nil, errNotFound
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.open[id]; c != nil {
+		return c, nil
+	}
+	msgs, size, err := readTranscript(s.path(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Truncate(s.path(id), size); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(s.path(id), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range missingResults(msgs) {
+		if err := appendMessage(f, m); err != nil {
+			f.Close()
+			return nil, err
+		}
+		msgs = append(msgs, m)
+	}
+	return s.start(id, f, msgs), nil
+}
+
+// start builds the agent for a transcript. s.mu is held.
+func (s *chats) start(id string, f *os.File, msgs []agent.Message) *chat {
+	m, ok := findModel(currentModel(msgs))
+	if !ok { // saved by chat-persist, or with a model that is no longer offered
+		m = models[0]
+	}
+	c := &chat{id: id, file: f, model: m.ID}
+	c.agent = agent.New(agent.Options{
+		Model:        m.new(m.ID),
+		SystemPrompt: "You are chatting with the user in a web page. Keep answers short. Markdown is rendered.",
+		Tools:        faketools.Deferred(),
+		Messages:     msgs,
+		Loop: agent.LoopConfig{
+			Stream:        s.stream,
+			StreamOptions: agent.StreamOptions{PromptCaching: true},
+		},
+	})
+	s.open[id] = c
+	return c
+}
+
+// summary is one row of the conversation list.
+type summary struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Updated int64  `json:"updated"`
+}
+
+// list returns the saved conversations, most recently used first.
+func (s *chats) list() ([]summary, error) {
+	files, err := filepath.Glob(filepath.Join(s.dir, "*.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	out := []summary{}
+	for _, f := range files {
+		row := summary{ID: strings.TrimSuffix(filepath.Base(f), ".jsonl")}
+		msgs, _, err := readTranscript(f)
+		if err != nil {
+			row.Title = fmt.Sprintf("Unreadable: %s", filepath.Base(f))
+		}
+		for _, m := range msgs {
+			row.Updated = m.Timestamp
+			if row.Title == "" && m.Role == agent.RoleUser {
+				row.Title = title(m.Text())
+			}
+		}
+		if row.Title != "" { // empty when nothing was ever sent
+			out = append(out, row)
+		}
+	}
+	slices.SortFunc(out, func(a, b summary) int { return int(b.Updated - a.Updated) })
+	return out, nil
+}
+
+func title(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > 80 {
+		return string(r[:80]) + "…"
+	}
+	return s
+}

@@ -48,6 +48,29 @@ func claudeToolSearch(m provider.LanguageModel) *provider.ToolDefinition {
 	return &d
 }
 
+// printServerSearches prints the searches Claude ran on its own servers. They never reach
+// EventToolExecutionStart, which only covers tools this process runs.
+func printServerSearches(m *agent.Message) {
+	if m == nil || m.Role != agent.RoleAssistant {
+		return
+	}
+	for _, p := range m.Content {
+		if p.Type != provider.PartToolCall || !strings.HasPrefix(p.ToolCallID, "srvtoolu_") {
+			continue
+		}
+		var found []string
+		result, _ := p.ProviderOptions["resultBlock"].(map[string]any)
+		content, _ := result["content"].(map[string]any)
+		refs, _ := content["tool_references"].([]any)
+		for _, r := range refs {
+			if ref, ok := r.(map[string]any); ok {
+				found = append(found, fmt.Sprint(ref["tool_name"]))
+			}
+		}
+		fmt.Printf("[server tool] %s %s -> %s\n", p.ToolName, p.ToolInput, strings.Join(found, ", "))
+	}
+}
+
 func main() {
 	native := flag.Bool("native", false, "use Claude's own tool search")
 	toolList := flag.Bool("tool-list", false, "add found tools to the tool list instead of running them through call_tool")
@@ -74,8 +97,11 @@ func main() {
 		Loop: loop,
 	})
 	a.Subscribe(func(e agent.Event) {
-		if e.Type == agent.EventToolExecutionStart {
+		switch e.Type {
+		case agent.EventToolExecutionStart:
 			fmt.Printf("[tool] %s %s\n", e.ToolName, e.Args)
+		case agent.EventMessageEnd:
+			printServerSearches(e.Message)
 		}
 	})
 

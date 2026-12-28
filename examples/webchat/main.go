@@ -1,0 +1,64 @@
+// Command webchat is a chat app in the browser on top of the agent package: saved conversations,
+// streamed replies, and a model you can change in the middle of a conversation.
+//
+//	ANTHROPIC_API_KEY=... go run ./examples/webchat     # then open http://127.0.0.1:8080
+//
+// chat.go is where the app uses the library, store.go keeps conversations on disk, and server.go
+// is the HTTP API. It has no login, so it only listens on this machine.
+//
+// ui/ is the source of the page: React with shadcn/ui's AI Elements. web/ is its build, which is
+// committed so that running the example needs no Node. After changing ui/, rebuild it:
+//
+//	cd examples/webchat/ui && npm install && npm run build
+//
+// or, with the Go server running, use npm run dev there for live reload.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/tzookb/pi-go/agent"
+)
+
+func main() {
+	home, _ := os.UserHomeDir()
+	addr := flag.String("addr", "127.0.0.1:8080", "address to listen on")
+	// The same folder and format as examples/chat-persist, so its conversations show up here too.
+	dir := flag.String("dir", filepath.Join(home, ".pi-go", "chats"), "where conversations are saved")
+	flag.Parse()
+
+	if os.Getenv("ANTHROPIC_API_KEY") == "" {
+		log.Fatal("set ANTHROPIC_API_KEY")
+	}
+	if err := os.MkdirAll(*dir, 0o700); err != nil {
+		log.Fatal(err)
+	}
+
+	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	// Canceling stop also aborts the replies in progress, which are saved as far as they got.
+	chats := newChats(stop, *dir, agent.GoaiStream)
+	srv := &http.Server{Addr: *addr, Handler: newServer(chats), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-stop.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	}()
+
+	log.Printf("open http://%s (conversations in %s)", *addr, *dir)
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+	chats.wait()
+}

@@ -155,6 +155,11 @@ func GoaiStream(ctx context.Context, model provider.LanguageModel, req StreamReq
 	if err := ts.Err(); err != nil {
 		return finishWithError(ctx, msg, err, onEvent)
 	}
+	// Canceling in the middle of a reply can end the stream without an error. Only a finish
+	// reason says that the reply is complete.
+	if err := ctx.Err(); err != nil && (res == nil || res.FinishReason == "") {
+		return finishWithError(ctx, msg, err, onEvent)
+	}
 	if res != nil {
 		// Prefer goai's replay-ready content (keeps reasoning signatures and tool metadata).
 		if len(res.ResponseMessages) > 0 && len(res.ResponseMessages[0].Content) > 0 {

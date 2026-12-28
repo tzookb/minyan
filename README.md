@@ -251,4 +251,7 @@ a `LoopConfig`. To swap the model call, set `LoopConfig.Stream` (the default is 
 ```sh
 go test ./...
 ANTHROPIC_API_KEY=... go run ./examples/plain
+ANTHROPIC_API_KEY=... go run ./examples/chat   # interactive: type, read the reply, type again
+ANTHROPIC_API_KEY=... go run ./examples/chat-persist -resume last   # the same, saved to disk and resumable
+ANTHROPIC_API_KEY=... go run ./examples/webchat   # in the browser: saved chats, change model mid-conversation
 ```

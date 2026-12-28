@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>pi-go chat</title>
+    <link rel="icon" href="data:," />
+    <script>
+      // Follow the system theme. Inline, so the page never flashes the wrong one.
+      const dark = matchMedia("(prefers-color-scheme: dark)")
+      const apply = () => document.documentElement.classList.toggle("dark", dark.matches)
+      dark.addEventListener("change", apply)
+      apply()
+    </script>
+    <script type="module" crossorigin src="/assets/index-DY21S5a-.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-xzUaOZtF.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>
