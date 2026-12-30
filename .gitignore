@@ -1,0 +1,3 @@
+*.test
+/trace.jsonl
+/model.json

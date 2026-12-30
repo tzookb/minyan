@@ -1,0 +1,80 @@
+package minyan_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/tzookb/minyan"
+	"github.com/zendev-sh/goai/provider/anthropic"
+)
+
+type WeatherArgs struct {
+	City string `json:"city" desc:"City name, e.g. Lisbon"`
+}
+
+// script stands in for the model, so the examples run without an API key: it calls get_weather, then
+// repeats what the tool said. Leave Loop.Stream out to talk to the real one.
+func script(_ context.Context, _ minyan.Model, req minyan.StreamRequest, on func(minyan.StreamEvent)) minyan.Message {
+	last := req.Messages[len(req.Messages)-1].Content[0]
+	if last.ToolOutput == "" {
+		return minyan.Assistant("", minyan.Part{Type: "tool-call", ToolCallID: "1", ToolName: "get_weather",
+			ToolInput: json.RawMessage(`{"city":"Lisbon"}`)})
+	}
+	reply := minyan.Assistant("")
+	on(minyan.StreamEvent{Type: "start", Partial: &reply})
+	for _, word := range strings.SplitAfter(last.ToolOutput, " ") {
+		on(minyan.StreamEvent{Type: "text_delta", Delta: word, Partial: &reply})
+	}
+	return minyan.Assistant(last.ToolOutput)
+}
+
+func Example() {
+	weather := minyan.NewTool("get_weather", "Current weather for a city",
+		func(_ context.Context, a WeatherArgs) (string, error) {
+			return "Light rain in " + a.City, nil
+		})
+
+	a := minyan.New(minyan.Options{
+		Model: anthropic.Chat("claude-opus-5-5"),
+		Tools: []minyan.Tool{weather},
+		Loop:  minyan.LoopConfig{Stream: script},
+	})
+
+	reply, err := a.Prompt(context.Background(), "Do I need an umbrella in Lisbon?")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(reply.Text())
+	// Output: Light rain in Lisbon
+}
+
+func ExampleAgent_Subscribe() {
+	weather := minyan.NewTool("get_weather", "Current weather for a city",
+		func(_ context.Context, a WeatherArgs) (string, error) { return "Sunny in " + a.City, nil })
+	a := minyan.New(minyan.Options{Model: anthropic.Chat("claude-opus-5-5"), Tools: []minyan.Tool{weather}, Loop: minyan.LoopConfig{Stream: script}})
+
+	a.Subscribe(func(e minyan.Event) {
+		if e.Type == minyan.EventToolStart {
+			fmt.Printf("[%s %s]\n", e.ToolName, e.Args)
+		}
+		fmt.Print(e.TextDelta())
+	})
+
+	_, _ = a.Prompt(context.Background(), "Do I need an umbrella in Lisbon?")
+	// Output:
+	// [get_weather {"city":"Lisbon"}]
+	// Sunny in Lisbon
+}
+
+func ExampleBlock() {
+	noDeletes := func(_ context.Context, c minyan.ToolCallContext) *minyan.BeforeToolCallResult {
+		if strings.HasPrefix(c.ToolCall.Name, "delete_") {
+			return minyan.Block("Deleting needs approval.")
+		}
+		return nil // let it run
+	}
+	_ = minyan.LoopConfig{BeforeToolCall: []minyan.BeforeToolCallHook{noDeletes}}
+}
