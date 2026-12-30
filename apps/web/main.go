@@ -1,7 +1,7 @@
-// Command webchat is a chat app in the browser on top of minyan: saved conversations,
+// Command web is a chat app in the browser on top of minyan: saved conversations,
 // streamed replies, attached files, and a model you can change in the middle of a conversation.
 //
-//	ANTHROPIC_API_KEY=... go run ./examples/webchat     # then open http://127.0.0.1:8080
+//	ANTHROPIC_API_KEY=... go run .     # in apps/web, then open http://127.0.0.1:8080
 //
 // chat.go is where the app uses the library, files.go keeps attached files and lets the model open them,
 // store.go keeps conversations on disk, and server.go is the HTTP API. It has no login, so it only
@@ -9,9 +9,9 @@
 // mind what you attach: a file can hold instructions meant for the model.
 //
 // ui/ is the source of the page: React with shadcn/ui's AI Elements. web/ is its build, which is
-// committed so that running the example needs no Node. After changing ui/, rebuild it:
+// committed so that running the app needs no Node. After changing ui/, rebuild it:
 //
-//	cd examples/webchat/ui && npm install && npm run build
+//	cd apps/web/ui && npm install && npm run build
 //
 // or, with the Go server running, use npm run dev there for live reload.
 package main
@@ -24,17 +24,23 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/tzookb/minyan"
-	"github.com/tzookb/minyan/examples/internal/chatdir"
 )
+
+// defaultDir is ~/.minyan/chats.
+func defaultDir() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".minyan", "chats")
+}
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8080", "address to listen on")
 	// The same folder and format as examples/chat-persist, so its conversations show up here too.
-	dir := flag.String("dir", chatdir.Default(), "where conversations are saved")
+	dir := flag.String("dir", defaultDir(), "where conversations are saved")
 	// One size for every model in the picker, so it has to fit the smallest. A low number, such as
 	// 8000, is an easy way to see a compaction.
 	window := flag.Int("context-window", 200_000, "context window in tokens; longer conversations are compacted")

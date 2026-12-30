@@ -387,7 +387,7 @@ Call `a.ClearQueues()` before `a.Abort()` to drop them instead. To replace the r
 call `a.Abort()` and then `a.Steer(...)`, and let this loop answer.
 
 A chat that takes messages at any time also needs a lock around "is a run active? steer, else start
-one". [`examples/steer`](examples/steer) shows all of this in a terminal. [`examples/webchat`](examples/webchat)
+one". [`examples/steer`](examples/steer) shows all of this in a terminal. [`apps/web`](apps/web)
 keeps a queue of its own through the `GetSteeringMessages` hook, so its page can show what is waiting.
 
 ### Errors
@@ -661,11 +661,11 @@ the server's own usage text, in case you want it in the system prompt. See
 ## Building your own app
 
 The library has no UI, server or storage. Your app calls `Prompt` or `Stream`, listens with `Subscribe`, and
-saves `a.Messages()` where it likes. Two examples show both ends:
+saves `a.Messages()` where it likes. Two programs show both ends:
 
 - [`examples/http-api`](examples/http-api): a backend in one file, with a JSON endpoint and a
   streaming one.
-- [`examples/webchat`](examples/webchat): a full chat app. Its page, API and file format are its own
+- [`apps/web`](apps/web): a full chat app. Its page, API and file format are its own
   choices, made with the same public API you have.
 
 Create one `Agent` per conversation; it runs one prompt at a time.
@@ -692,7 +692,7 @@ ANTHROPIC_API_KEY=... go run ./examples/chat-persist -resume last   # the same, 
 ANTHROPIC_API_KEY=... go run ./examples/steer   # type while it replies: steer, queue or interrupt
 ANTHROPIC_API_KEY=... go run ./examples/partial-reply "Tell me a long story"   # keep replies that were stopped, even by a crash
 ANTHROPIC_API_KEY=... go run ./examples/http-api   # a backend service: JSON and streaming endpoints
-ANTHROPIC_API_KEY=... go run ./examples/webchat   # in the browser: saved chats, attach files, change model mid-conversation
+ANTHROPIC_API_KEY=... go -C apps/web run .   # in the browser: saved chats, attach files, change model mid-conversation
 ```
 
 ## License

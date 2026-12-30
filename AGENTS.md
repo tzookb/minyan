@@ -42,9 +42,11 @@ failure by returning an error.
 | `plugin.go` | `Plugin`: tools and hooks that belong together |
 | `mcp/`, `prompt/`, `tools/coding/`, `bedrockauth/`, `plugins/telemetry/` | optional packages; the root never imports them |
 | `examples/` | runnable programs, one idea each |
+| `apps/` | full apps built on the library, each its own Go module; see `apps/README.md` |
 
 ## Rules
 
+- The library never imports from `apps/`, and stays at the root so that its import path is stable.
 - Nothing is on by default: no hidden system prompt, tools or environment lookups.
 - The JSON form of `Message`, `Part` and `Event` is saved to disk by apps. Don't change it.
 - Keep requests byte-stable between turns. Anything that reorders tools or rewrites earlier
@@ -53,4 +55,5 @@ failure by returning an error.
 - Tests script the model with `LoopConfig.Stream`, so they need no API key.
 - When the public API changes, update `README.md`, `example_test.go` and this file with it.
 
-Check your work with `gofmt -l . && go vet ./... && go test -race ./...`.
+Check your work with `gofmt -l . && go vet ./... && go test -race ./...`. That skips the apps, which are
+modules of their own: run the last two in `apps/web` as well, since library changes can break it.
