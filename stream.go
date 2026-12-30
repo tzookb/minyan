@@ -5,9 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"maps"
-	"strings"
 
 	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
@@ -76,43 +73,143 @@ type StreamFn func(ctx context.Context, model Model, req StreamRequest, onEvent 
 // GoaiStream is the default StreamFn: a single-step goai.StreamText call with tools sent as
 // definitions only, so the agent loop (not goai) owns tool execution.
 func GoaiStream(ctx context.Context, model Model, req StreamRequest, onEvent func(StreamEvent)) Message {
-	msg := Message{Role: RoleAssistant, Model: model.ModelID(), Timestamp: now()}
-	onEvent(StreamEvent{Type: StreamStart, Partial: clonePtr(msg)})
+	r := &replyReader{msg: Message{Role: RoleAssistant, Timestamp: now()}, onEvent: onEvent}
+	if model != nil {
+		r.msg.Model = model.ModelID()
+	}
+	r.emit(StreamEvent{Type: StreamStart})
+	if err := r.stream(ctx, model, req); err != nil {
+		r.fail(ctx, err)
+		r.emit(StreamEvent{Type: StreamError})
+	} else {
+		r.emit(StreamEvent{Type: StreamDone})
+	}
+	return r.msg
+}
 
+// replyReader builds an assistant message from the chunks of one model call.
+type replyReader struct {
+	msg     Message
+	onEvent func(StreamEvent)
+	// finish is the vendor's reason for ending the reply, or "" when the stream just stopped.
+	finish provider.FinishReason
+}
+
+// emit reports ev together with a copy of the message so far.
+func (r *replyReader) emit(ev StreamEvent) {
+	ev.Partial = clonePtr(r.msg)
+	r.onEvent(ev)
+}
+
+// stream makes the call and reads the whole reply into r.msg. After an error r.msg holds what had
+// arrived.
+func (r *replyReader) stream(ctx context.Context, model Model, req StreamRequest) error {
+	if model == nil {
+		return errors.New("no model configured")
+	}
 	if err := checkAttachments(model, req.Messages); err != nil {
-		return finishWithError(ctx, msg, err, onEvent)
+		return err
 	}
 	called := model // model itself still says which vendor it is
 	if len(req.OutputSchema) > 0 {
 		m, err := withOutput(model, req.OutputSchema, len(req.Tools) > 0)
 		if err != nil {
-			return finishWithError(ctx, msg, err, onEvent)
+			return err
 		}
 		called = m
 	}
+	ts, err := goai.StreamText(ctx, called, goaiOptions(model, req)...)
+	if err != nil {
+		return err
+	}
+	for chunk := range ts.Stream() {
+		r.read(chunk)
+	}
+	res := ts.Result()
+	if err := ts.Err(); err != nil {
+		return err
+	}
+	return r.complete(ctx, res)
+}
+
+// read adds one chunk to the message.
+func (r *replyReader) read(chunk provider.StreamChunk) {
+	// goai's result can't be asked for the reason: OpenAI-style vendors and Gemini give it before the
+	// last chunk, and goai then overwrites it with that chunk's empty one.
+	r.finish = cmp.Or(chunk.FinishReason, r.finish)
+
+	switch chunk.Type {
+	case provider.ChunkText:
+		appendText(&r.msg, provider.PartText, chunk.Text)
+		r.emit(StreamEvent{Type: StreamTextDelta, Delta: chunk.Text})
+	case provider.ChunkReasoning:
+		appendText(&r.msg, provider.PartReasoning, chunk.Text)
+		r.emit(StreamEvent{Type: StreamThinkingDelta, Delta: chunk.Text})
+	case provider.ChunkToolCallStreamStart:
+		toolPart(&r.msg, chunk)
+		r.emit(StreamEvent{Type: StreamToolCallStart, ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName})
+	case provider.ChunkToolCallDelta:
+		r.emit(StreamEvent{Type: StreamToolCallDelta, ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName, Delta: chunk.ToolInput})
+	case provider.ChunkToolCall:
+		toolPart(&r.msg, chunk).ToolInput = []byte(chunk.ToolInput)
+		r.emit(StreamEvent{Type: StreamToolCallEnd, ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName})
+	}
+}
+
+// complete takes over what goai collected and decides how the reply ended.
+func (r *replyReader) complete(ctx context.Context, res *goai.TextResult) error {
+	if res != nil {
+		// Prefer goai's replay-ready content (keeps reasoning signatures and tool metadata).
+		if len(res.ResponseMessages) > 0 && len(res.ResponseMessages[0].Content) > 0 {
+			r.msg.Content = res.ResponseMessages[0].Content
+		}
+		r.msg.Usage = res.TotalUsage
+		r.msg.Model = cmp.Or(res.Response.Model, r.msg.Model)
+	}
+	switch r.finish {
+	case "":
+		// Canceling, or a connection closed halfway, can end the stream without an error.
+		return cmp.Or(ctx.Err(), ErrIncompleteReply)
+	case provider.FinishContentFilter:
+		return ErrContentFilter
+	case provider.FinishError:
+		return errVendorFailed
+	case provider.FinishLength:
+		r.msg.StopReason = StopLength
+	case provider.FinishToolCalls:
+		r.msg.StopReason = StopToolUse
+	default:
+		r.msg.StopReason = StopStop
+		if len(r.msg.ToolCalls()) > 0 {
+			r.msg.StopReason = StopToolUse
+		}
+	}
+	return nil
+}
+
+// fail records err as the end of the message.
+func (r *replyReader) fail(ctx context.Context, err error) {
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+		r.msg.StopReason, r.msg.ErrorMessage = StopAborted, "Request was aborted"
+		return
+	}
+	r.msg.StopReason, r.msg.ErrorMessage, r.msg.Err = StopError, err.Error(), err
+}
+
+// goaiOptions translates req into the options of goai.StreamText. model says which vendor it is for.
+func goaiOptions(model Model, req StreamRequest) []goai.Option {
+	o := req.Options
 	messages := req.Messages
-	if req.Options.PromptCaching {
-		messages = CacheBreakpoints(messages, req.Options.CacheTTL)
+	if o.PromptCaching {
+		messages = CacheBreakpoints(messages, o.CacheTTL)
 	}
-	opts := []goai.Option{
-		goai.WithMessages(messages...),
-		goai.WithMaxSteps(1),
-	}
+	opts := []goai.Option{goai.WithMessages(messages...), goai.WithMaxSteps(1)}
 	if req.SystemPrompt != "" {
 		opts = append(opts, goai.WithSystem(req.SystemPrompt))
 	}
 	if len(req.Tools) > 0 {
-		defs := make([]goai.Tool, 0, len(req.Tools)+1)
-		if s := req.ToolSearch; s != nil {
-			defs = append(defs, goai.Tool{Name: s.Name, Description: s.Description, InputSchema: s.InputSchema,
-				ProviderDefinedType: s.ProviderDefinedType, ProviderDefinedOptions: s.ProviderDefinedOptions})
-		}
-		for _, t := range req.Tools {
-			defs = append(defs, goai.Tool{Name: t.Name, Description: t.Description, InputSchema: t.Parameters, DeferLoading: t.Deferred})
-		}
-		opts = append(opts, goai.WithTools(defs...))
+		opts = append(opts, goai.WithTools(goaiTools(req)...))
 	}
-	o := req.Options
 	if o.MaxOutputTokens > 0 {
 		opts = append(opts, goai.WithMaxOutputTokens(o.MaxOutputTokens))
 	}
@@ -128,117 +225,22 @@ func GoaiStream(ctx context.Context, model Model, req StreamRequest, onEvent fun
 			opts = append(opts, goai.WithCacheTTL(o.CacheTTL))
 		}
 	}
-	po := map[string]any{}
-	for k, v := range o.ProviderOptions {
-		po[k] = v
-	}
-	if o.ThinkingOptions != nil {
-		if req.ThinkingLevel != "" && req.ThinkingLevel != ThinkingOff {
-			maps.Copy(po, o.ThinkingOptions(req.ThinkingLevel))
-		}
-	} else if !configuresReasoning(po) {
-		for k, v := range defaultThinking(model, req.ThinkingLevel, o.MaxOutputTokens) {
-			// Google's options share one key, so keep the app's own next to the default.
-			if own, ok := po[k].(map[string]any); ok {
-				both := maps.Clone(own)
-				maps.Copy(both, v.(map[string]any))
-				v = both
-			}
-			po[k] = v
-		}
-	}
-	if len(po) > 0 {
+	if po := providerOptions(model, req.ThinkingLevel, o); len(po) > 0 {
 		opts = append(opts, goai.WithProviderOptions(po))
 	}
-
-	ts, err := goai.StreamText(ctx, called, opts...)
-	if err != nil {
-		return finishWithError(ctx, msg, err, onEvent)
-	}
-
-	for chunk := range ts.Stream() {
-		switch chunk.Type {
-		case provider.ChunkText:
-			appendText(&msg, provider.PartText, chunk.Text)
-			onEvent(StreamEvent{Type: StreamTextDelta, Delta: chunk.Text, Partial: clonePtr(msg)})
-		case provider.ChunkReasoning:
-			appendText(&msg, provider.PartReasoning, chunk.Text)
-			onEvent(StreamEvent{Type: StreamThinkingDelta, Delta: chunk.Text, Partial: clonePtr(msg)})
-		case provider.ChunkToolCallStreamStart:
-			if findToolPart(&msg, chunk.ToolCallID) == nil {
-				msg.Content = append(msg.Content, Part{Type: provider.PartToolCall, ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName})
-			}
-			onEvent(StreamEvent{Type: StreamToolCallStart, ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName, Partial: clonePtr(msg)})
-		case provider.ChunkToolCallDelta:
-			onEvent(StreamEvent{Type: StreamToolCallDelta, ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName, Delta: chunk.ToolInput, Partial: clonePtr(msg)})
-		case provider.ChunkToolCall:
-			p := findToolPart(&msg, chunk.ToolCallID)
-			if p == nil {
-				msg.Content = append(msg.Content, Part{Type: provider.PartToolCall, ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName})
-				p = &msg.Content[len(msg.Content)-1]
-			}
-			p.ToolInput = []byte(chunk.ToolInput)
-			onEvent(StreamEvent{Type: StreamToolCallEnd, ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName, Partial: clonePtr(msg)})
-		}
-	}
-
-	res := ts.Result()
-	if err := ts.Err(); err != nil {
-		return finishWithError(ctx, msg, err, onEvent)
-	}
-	// Canceling in the middle of a reply can end the stream without an error. Only a finish
-	// reason says that the reply is complete.
-	if err := ctx.Err(); err != nil && (res == nil || res.FinishReason == "") {
-		return finishWithError(ctx, msg, err, onEvent)
-	}
-	if res != nil {
-		// Prefer goai's replay-ready content (keeps reasoning signatures and tool metadata).
-		if len(res.ResponseMessages) > 0 && len(res.ResponseMessages[0].Content) > 0 {
-			msg.Content = res.ResponseMessages[0].Content
-		}
-		msg.Usage = res.TotalUsage
-		if res.Response.Model != "" {
-			msg.Model = res.Response.Model
-		}
-		if res.FinishReason == provider.FinishContentFilter {
-			return finishWithError(ctx, msg, ErrContentFilter, onEvent)
-		}
-		msg.StopReason = mapFinish(res.FinishReason)
-	}
-	if len(msg.ToolCalls()) > 0 && msg.StopReason == StopStop {
-		msg.StopReason = StopToolUse
-	}
-	if msg.StopReason == "" {
-		msg.StopReason = StopStop
-	}
-	onEvent(StreamEvent{Type: StreamDone, Partial: clonePtr(msg)})
-	return msg
+	return opts
 }
 
-func finishWithError(ctx context.Context, msg Message, err error, onEvent func(StreamEvent)) Message {
-	if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-		msg.StopReason = StopAborted
-		msg.ErrorMessage = "Request was aborted"
-	} else {
-		msg.StopReason = StopError
-		msg.ErrorMessage = err.Error()
-		msg.Err = err
+func goaiTools(req StreamRequest) []goai.Tool {
+	defs := make([]goai.Tool, 0, len(req.Tools)+1)
+	if s := req.ToolSearch; s != nil {
+		defs = append(defs, goai.Tool{Name: s.Name, Description: s.Description, InputSchema: s.InputSchema,
+			ProviderDefinedType: s.ProviderDefinedType, ProviderDefinedOptions: s.ProviderDefinedOptions})
 	}
-	onEvent(StreamEvent{Type: StreamError, Partial: clonePtr(msg)})
-	return msg
-}
-
-func mapFinish(r provider.FinishReason) StopReason {
-	switch r {
-	case provider.FinishToolCalls:
-		return StopToolUse
-	case provider.FinishLength:
-		return StopLength
-	case provider.FinishError:
-		return StopError
-	default:
-		return StopStop
+	for _, t := range req.Tools {
+		defs = append(defs, goai.Tool{Name: t.Name, Description: t.Description, InputSchema: t.Parameters, DeferLoading: t.Deferred})
 	}
+	return defs
 }
 
 func appendText(m *Message, t provider.PartType, text string) {
@@ -249,118 +251,20 @@ func appendText(m *Message, t provider.PartType, text string) {
 	m.Content = append(m.Content, Part{Type: t, Text: text})
 }
 
-func findToolPart(m *Message, id string) *Part {
+// toolPart returns the part of the tool call that chunk belongs to, adding it when it is new. The
+// pointer is only valid until the next part is added.
+func toolPart(m *Message, chunk provider.StreamChunk) *Part {
 	for i := range m.Content {
-		if m.Content[i].Type == provider.PartToolCall && m.Content[i].ToolCallID == id {
-			return &m.Content[i]
+		if p := &m.Content[i]; p.Type == provider.PartToolCall && p.ToolCallID == chunk.ToolCallID {
+			return p
 		}
 	}
-	return nil
+	m.Content = append(m.Content, Part{Type: provider.PartToolCall, ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName})
+	return &m.Content[len(m.Content)-1]
 }
 
 func clonePtr(m Message) *Message {
 	c := m
 	c.Content = append([]Part(nil), m.Content...)
 	return &c
-}
-
-// DefaultConvertToLLM keeps user, assistant and tool-result messages, drops custom messages,
-// and merges consecutive tool results into one provider message.
-func DefaultConvertToLLM(msgs []Message) []provider.Message { return convertToLLM(msgs, false) }
-
-// ConvertWithFiles is DefaultConvertToLLM for LoopConfig.ToolResultFiles: the images and files of
-// tool results follow them in a user message.
-func ConvertWithFiles(msgs []Message) []provider.Message { return convertToLLM(msgs, true) }
-
-func convertToLLM(msgs []Message, files bool) []provider.Message {
-	out := make([]provider.Message, 0, len(msgs))
-	// A result names the tool that ran; the vendor wants the name the model called (CallToolName).
-	called := map[string]string{}
-	// Every result of a turn has to come before anything else, so their files wait for the last.
-	var waiting []Part
-	flush := func() {
-		if len(waiting) > 0 {
-			out = append(out, provider.Message{Role: provider.RoleUser, Content: waiting})
-			waiting = nil
-		}
-	}
-	for _, m := range msgs {
-		if m.Role == RoleUser || m.Role == RoleAssistant {
-			flush()
-		}
-		switch m.Role {
-		case RoleUser:
-			out = append(out, provider.Message{Role: provider.RoleUser, Content: m.Content})
-		case RoleAssistant:
-			// Failed or aborted turns with no content would be rejected by most providers.
-			content := m.Content
-			if m.StopReason == StopError || m.StopReason == StopAborted {
-				// Partial tool calls have no results and unsigned reasoning is rejected on replay:
-				// keep only the text the user already saw.
-				content = nil
-				for _, p := range m.Content {
-					if p.Type == provider.PartText && p.Text != "" {
-						content = append(content, p)
-					}
-				}
-			}
-			if len(content) == 0 {
-				continue
-			}
-			for _, p := range content {
-				if p.Type == provider.PartToolCall {
-					called[p.ToolCallID] = p.ToolName
-				}
-			}
-			out = append(out, provider.Message{Role: provider.RoleAssistant, Content: content})
-		case RoleToolResult:
-			part := Part{
-				Type:       provider.PartToolResult,
-				ToolCallID: m.ToolCallID,
-				ToolName:   cmp.Or(called[m.ToolCallID], m.ToolName),
-				ToolOutput: toolOutputText(m, files),
-			}
-			if n := len(out); n > 0 && out[n-1].Role == provider.RoleTool {
-				out[n-1].Content = append(out[n-1].Content, part)
-			} else {
-				out = append(out, provider.Message{Role: provider.RoleTool, Content: []Part{part}})
-			}
-			for _, p := range m.Content {
-				if files && isFile(p) && hasData(p) {
-					from := strings.TrimSpace("From the " + m.ToolName + " tool: " + p.Filename)
-					waiting = append(waiting, Text(from), p)
-				}
-			}
-		}
-	}
-	flush()
-	return out
-}
-
-func isFile(p Part) bool  { return p.Type == provider.PartImage || p.Type == provider.PartFile }
-func hasData(p Part) bool { return p.URL != "" || p.RemoteRef != nil }
-
-// toolOutputText is the text of a result. Only here is it known whether the model gets the images
-// and files too (files), so tools don't say it: a note stands in for each one it doesn't get.
-func toolOutputText(m Message, files bool) string {
-	var b strings.Builder
-	add := func(s string) {
-		if b.Len() > 0 {
-			b.WriteString("\n")
-		}
-		b.WriteString(s)
-	}
-	for _, p := range m.Content {
-		switch {
-		case p.Type == provider.PartText:
-			add(p.Text)
-		case isFile(p) && !(files && hasData(p)):
-			add(fmt.Sprintf("[%s: you cannot see it]", cmp.Or(p.Filename, p.MediaType, string(p.Type))))
-		}
-	}
-	s := b.String()
-	if m.IsError && !strings.HasPrefix(s, "error") {
-		s = "error: " + s
-	}
-	return s
 }

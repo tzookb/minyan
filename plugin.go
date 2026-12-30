@@ -81,9 +81,15 @@ func addHooks(cfg LoopConfig, plugins []Plugin) LoopConfig {
 	return cfg
 }
 
-// addPlugins returns c with the plugins' system prompts and tools after its own.
+// addPlugins returns c with the plugins' system prompts and tools after its own. It fails when two
+// tools share a name: the model could only ever call the first.
 func addPlugins(c Context, plugins []Plugin) (Context, error) {
 	c.Tools = slices.Clone(c.Tools)
+	for i, t := range c.Tools {
+		if _, taken := findTool(c.Tools[:i], t.Name); taken {
+			return c, fmt.Errorf("there are two tools named %q", t.Name)
+		}
+	}
 	for _, p := range plugins {
 		if strings.TrimSpace(p.SystemPrompt) != "" {
 			if c.SystemPrompt != "" {

@@ -7,8 +7,6 @@ import (
 	"iter"
 	"slices"
 	"sync"
-
-	"github.com/zendev-sh/goai"
 )
 
 // QueueMode controls how many queued messages are injected at a drain point.
@@ -69,6 +67,7 @@ type Agent struct {
 	cancel    context.CancelFunc
 	done      chan struct{}
 	streaming bool
+	epoch     int // counts Resets, so that a run knows its transcript is gone
 	lastError string
 }
 
@@ -76,50 +75,6 @@ type listener struct {
 	id int
 	fn func(Event)
 }
-
-// ErrBusy is returned by Prompt and Continue while a run is active.
-var ErrBusy = errors.New("agent is already processing a prompt; use Steer() or FollowUp() to queue messages, or wait for completion")
-
-// ErrMaxTurns is returned by Prompt and Continue when LoopConfig.MaxTurns ended the run before the
-// model was done. Every tool call in the transcript has its result, so Continue lets the model carry on
-// with a new count. When it was a FinishTurn hook that wanted to go on after a finished reply, there
-// is nothing to continue from: send a new Prompt.
-var ErrMaxTurns = errors.New("the run reached its maximum number of turns")
-
-// RunError is returned by Prompt and Continue when the run ended because a model call failed or was
-// aborted. The failed turn is in the transcript, and the next Prompt carries on from there.
-//
-// It wraps the error of the model call, so errors.As finds an *APIError or *ContextOverflowError in
-// it and errors.Is an ErrContentFilter.
-type RunError struct {
-	Reason  StopReason // StopError or StopAborted
-	Message string     // the ErrorMessage of the failed turn
-	cause   error
-}
-
-func (e *RunError) Error() string {
-	if e.Message == "" {
-		return "the model call failed"
-	}
-	return e.Message
-}
-
-// Unwrap returns the error of the model call, or nil if the stream function gave only a text. For an
-// aborted run it is context.DeadlineExceeded when the ctx passed to Prompt timed out, else
-// context.Canceled.
-func (e *RunError) Unwrap() error { return e.cause }
-
-// APIError is a vendor's refusal of a request. StatusCode tells a bad key (401) from a rate limit
-// (429); it is 0 when the vendor reported the error in the middle of a reply. ResponseBody can repeat
-// parts of the request, so don't show it to users.
-type APIError = goai.APIError
-
-// ContextOverflowError means that the conversation is too long for the model. See Compaction.
-type ContextOverflowError = goai.ContextOverflowError
-
-// ErrContentFilter means that the vendor's content filter blocked the reply or cut it off. The
-// blocked question stays in the transcript, so asking again is likely to be blocked too.
-var ErrContentFilter = errors.New("the vendor's content filter blocked the reply")
 
 // New creates an agent.
 func New(o Options) *Agent {
@@ -295,10 +250,15 @@ func (a *Agent) Tools() []Tool {
 	return append([]Tool(nil), a.ctx.Tools...)
 }
 
-// Reset clears the transcript, queues and error state.
+// Reset clears the transcript, queues and error state. It aborts the active run, if any, whose
+// messages then no longer join the transcript.
 func (a *Agent) Reset() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.cancel != nil {
+		a.cancel()
+	}
+	a.epoch++
 	a.ctx.Messages = nil
 	a.steering.items, a.followUp.items = nil, nil
 	a.lastError = ""
@@ -443,6 +403,7 @@ func (a *Agent) exclusive(ctx context.Context, fn func(context.Context, *Context
 	a.done = make(chan struct{})
 	a.streaming = true
 	a.lastError = ""
+	epoch := a.epoch
 	cfg := a.opts.Loop
 	cfg.Model = a.opts.Model
 	cfg.ThinkingLevel = a.opts.ThinkingLevel
@@ -464,30 +425,14 @@ func (a *Agent) exclusive(ctx context.Context, fn func(context.Context, *Context
 	var failed *RunError
 	emit := func(e Event) {
 		if e.Type == EventMessageEnd && e.Message != nil {
-			a.mu.Lock()
-			a.ctx.Messages = append(a.ctx.Messages, *e.Message)
-			if e.Message.Role == RoleAssistant {
-				reply = *e.Message
-				a.lastError, failed = "", nil // a retry after a compaction clears the error before it
-				if e.Message.StopReason == StopError || e.Message.StopReason == StopAborted {
-					failed = &RunError{Reason: e.Message.StopReason, Message: e.Message.ErrorMessage, cause: e.Message.Err}
-					if failed.Reason == StopAborted {
-						failed.cause = cmp.Or(ctx.Err(), context.Canceled)
-					}
-					a.lastError = failed.Error()
-				}
+			m := *e.Message
+			if m.Role == RoleAssistant {
+				reply = m
+				failed = runError(ctx, m) // a retry after a compaction clears the error before it
 			}
-			a.mu.Unlock()
+			a.record(m, failed, epoch)
 		}
-		a.mu.Lock()
-		ls := make([]func(Event), 0, len(a.listeners))
-		for _, l := range a.listeners {
-			ls = append(ls, l.fn)
-		}
-		a.mu.Unlock()
-		for _, l := range ls {
-			l(e)
-		}
+		a.notify(e)
 	}
 
 	if err := fn(runCtx, &c, cfg, emit); err != nil {
@@ -497,4 +442,41 @@ func (a *Agent) exclusive(ctx context.Context, fn func(context.Context, *Context
 		return reply, failed
 	}
 	return reply, nil
+}
+
+// record adds a message of the active run to the transcript, unless Reset cleared it since the run
+// began. failed is how the last reply failed, or nil.
+func (a *Agent) record(m Message, failed *RunError, epoch int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.epoch != epoch {
+		return
+	}
+	a.ctx.Messages = append(a.ctx.Messages, m)
+	a.lastError = ""
+	if failed != nil {
+		a.lastError = failed.Error()
+	}
+}
+
+// notify calls the listeners, without the lock held so that they can use the agent.
+func (a *Agent) notify(e Event) {
+	a.mu.Lock()
+	ls := slices.Clone(a.listeners)
+	a.mu.Unlock()
+	for _, l := range ls {
+		l.fn(e)
+	}
+}
+
+// runError is the error that a reply ends a run with, or nil when it did not fail. ctx is the one the
+// app passed, which says whether an aborted run timed out.
+func runError(ctx context.Context, m Message) *RunError {
+	switch m.StopReason {
+	case StopError:
+		return &RunError{Reason: m.StopReason, Message: m.ErrorMessage, cause: m.Err}
+	case StopAborted:
+		return &RunError{Reason: m.StopReason, Message: m.ErrorMessage, cause: cmp.Or(ctx.Err(), context.Canceled)}
+	}
+	return nil
 }

@@ -65,7 +65,7 @@ minyan.New(minyan.Options{Model: model, Plugins: []minyan.Plugin{Billing(db), To
   the `ctx` the tool gets, for a deadline or a trace span, or call it again. Calls can run in parallel.
 - **All tools.** Hooks see every tool call, not only those of their plugin. Check `c.ToolCall.Name`.
 - **Changes.** `SetTools` and `SetSystemPrompt` replace your own tools and prompt. The plugins' stay.
-- **Name clashes.** `Prompt` returns an error when a plugin's tool has a name that is already taken.
+- **Name clashes.** `Prompt` returns an error when two tools have the same name, the plugins' tools included.
 - **State.** Write a function that returns the plugin, as above, and call it once per agent if the
   plugin keeps state for a conversation.
 

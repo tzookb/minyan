@@ -2,6 +2,7 @@ package minyan
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -10,7 +11,8 @@ import (
 
 // ValidateArgs checks args against the subset of JSON Schema that tool parameters use:
 // type, properties, required, items, enum, additionalProperties=false. Unknown keywords are
-// ignored. An optional property may be null, which means the same as leaving it out. Errors list every failing path so the model can self-correct.
+// ignored. An optional property may be null, which means the same as leaving it out. Errors list
+// every failing path so the model can self-correct.
 func ValidateArgs(schema, args json.RawMessage) error {
 	if len(schema) == 0 {
 		return nil
@@ -26,7 +28,7 @@ func ValidateArgs(schema, args json.RawMessage) error {
 	var errs []string
 	validate(s, v, "", &errs)
 	if len(errs) > 0 {
-		return fmt.Errorf("%s", strings.Join(errs, "\n"))
+		return errors.New(strings.Join(errs, "\n"))
 	}
 	return nil
 }
