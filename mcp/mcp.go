@@ -169,8 +169,8 @@ func (c *Conn) tool(t *sdk.Tool) (minyan.Tool, error) {
 	}, nil
 }
 
-// result converts a server's answer. The model only gets text, so everything else is named in a
-// text; images also stay in Content for UIs.
+// result converts a server's answer. Images stay images: LoopConfig.ToolResultFiles decides whether
+// the model sees them. Everything else is named in a text.
 func (c *Conn) result(tool string, res *sdk.CallToolResult) minyan.ToolResult {
 	var texts []string
 	var images minyan.Parts
@@ -180,7 +180,7 @@ func (c *Conn) result(tool string, res *sdk.CallToolResult) minyan.ToolResult {
 			texts = append(texts, v.Text)
 		case *sdk.ImageContent:
 			images = append(images, minyan.Image(v.MIMEType, v.Data))
-			texts = append(texts, fmt.Sprintf("[image, %s, %d bytes: you cannot see it]", v.MIMEType, len(v.Data)))
+			texts = append(texts, fmt.Sprintf("[image, %s, %d bytes]", v.MIMEType, len(v.Data)))
 		case *sdk.AudioContent:
 			texts = append(texts, fmt.Sprintf("[audio, %s, %d bytes: you cannot hear it]", v.MIMEType, len(v.Data)))
 		case *sdk.ResourceLink:

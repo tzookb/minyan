@@ -110,4 +110,4 @@ Which file types work depends on the model. You can also write a `minyan.Part` y
 example with a web address in `URL`. OpenAI fetches it; Claude and Gemini need the data, so there
 the request fails with an error that says so. Tool results only
 carry text to the model, unless you set `LoopConfig.ToolResultFiles`: then it also gets the images
-and files a tool returns.
+and files a tool returns. Without it, the model is told there is one it cannot see.

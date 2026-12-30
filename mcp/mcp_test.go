@@ -162,7 +162,7 @@ func TestResults(t *testing.T) {
 
 	c = inMemory(t, Server{})
 	r = call(t, c, ctx, "mixed", `{}`)
-	if want := "chart\n[image, image/png, 3 bytes: you cannot see it]\n[resource file:///a]\nbody"; r.Content[0].Text != want {
+	if want := "chart\n[image, image/png, 3 bytes]\n[resource file:///a]\nbody"; r.Content[0].Text != want {
 		t.Errorf("mixed = %q", r.Content[0].Text)
 	}
 	if len(r.Content) != 2 || r.Content[1].Type != provider.PartImage {
