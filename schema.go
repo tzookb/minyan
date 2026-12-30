@@ -10,7 +10,7 @@ import (
 
 // ValidateArgs checks args against the subset of JSON Schema that tool parameters use:
 // type, properties, required, items, enum, additionalProperties=false. Unknown keywords are
-// ignored. Errors list every failing path so the model can self-correct.
+// ignored. An optional property may be null, which means the same as leaving it out. Errors list every failing path so the model can self-correct.
 func ValidateArgs(schema, args json.RawMessage) error {
 	if len(schema) == 0 {
 		return nil
@@ -56,9 +56,11 @@ func validate(s map[string]any, v any, path string, errs *[]string) {
 	switch val := v.(type) {
 	case map[string]any:
 		props, _ := s["properties"].(map[string]any)
+		required := map[string]bool{}
 		if req, ok := s["required"].([]any); ok {
 			for _, r := range req {
 				name, _ := r.(string)
+				required[name] = true
 				if _, present := val[name]; !present {
 					*errs = append(*errs, fmt.Sprintf("  - %s: must have required property '%s'", at, name))
 				}
@@ -71,6 +73,9 @@ func validate(s map[string]any, v any, path string, errs *[]string) {
 		sort.Strings(keys)
 		for _, k := range keys {
 			if ps, ok := props[k].(map[string]any); ok {
+				if val[k] == nil && !required[k] {
+					continue // models often write null for an argument they leave out
+				}
 				validate(ps, val[k], path+"/"+k, errs)
 			} else if ap, ok := s["additionalProperties"].(bool); ok && !ap {
 				*errs = append(*errs, fmt.Sprintf("  - %s: must not have additional property '%s'", at, k))

@@ -107,7 +107,7 @@ func main() {
 			}
 		})
 	a := minyan.New(minyan.Options{
-		Model: anthropic.Chat("claude-opus-5-5"), // reads ANTHROPIC_API_KEY
+		Model: anthropic.Chat("claude-opus-5-6"), // reads ANTHROPIC_API_KEY
 		Tools: []minyan.Tool{count},
 	})
 	a.Subscribe(func(e minyan.Event) {

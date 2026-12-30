@@ -70,7 +70,7 @@ func CreateTicketTool() minyan.Tool {
 
 func main() {
 	a := minyan.New(minyan.Options{
-		Model:        anthropic.Chat("claude-opus-5-5"),
+		Model:        anthropic.Chat("claude-opus-5-6"),
 		SystemPrompt: "You are a support assistant. File tickets with create_ticket.",
 		Tools:        []minyan.Tool{CreateTicketTool()},
 	})

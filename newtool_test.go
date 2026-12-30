@@ -145,3 +145,17 @@ func TestNewTool(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestNullArguments(t *testing.T) {
+	type args struct {
+		City string  `json:"city"`
+		Unit *string `json:"unit"`
+	}
+	schema := SchemaFor[args]()
+	if err := ValidateArgs(schema, []byte(`{"city":"Lisbon","unit":null}`)); err != nil {
+		t.Errorf("null for an optional argument: %v", err)
+	}
+	if err := ValidateArgs(schema, []byte(`{"city":null}`)); err == nil {
+		t.Error("null for a required argument was accepted")
+	}
+}

@@ -265,3 +265,23 @@ func TestGrepAndFind(t *testing.T) {
 		})
 	}
 }
+
+func TestGlobRegexp(t *testing.T) {
+	for _, tt := range []struct {
+		glob, name string
+		want       bool
+	}{
+		{"a,b.txt", "a,b.txt", true},
+		{"a,b.txt", "apple.go", false},
+		{"*.{ts,tsx}", "x.tsx", true},
+		{"*.{ts,tsx}", "x.go", false},
+		{"a}.txt", "a}.txt", true},
+		{"[!a].go", "b.go", true},
+		{"[!a].go", "a.go", false},
+		{"src/**/*.go", "src/a/b/c.go", true},
+	} {
+		if got := globRegexp(tt.glob).MatchString(tt.name); got != tt.want {
+			t.Errorf("glob %q on %q = %v, want %v", tt.glob, tt.name, got, tt.want)
+		}
+	}
+}

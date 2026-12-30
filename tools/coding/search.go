@@ -387,6 +387,7 @@ func walkFiles(ctx context.Context, root string, isDir bool) ([]string, error) {
 func globRegexp(glob string) *regexp.Regexp {
 	var b strings.Builder
 	b.WriteString("^")
+	braces := 0
 	for i := 0; i < len(glob); i++ {
 		c := glob[i]
 		switch c {
@@ -405,15 +406,29 @@ func globRegexp(glob string) *regexp.Regexp {
 		case '?':
 			b.WriteString("[^/]")
 		case '{':
+			braces++
 			b.WriteString("(?:")
 		case '}':
+			if braces == 0 {
+				b.WriteString(`\}`)
+				continue
+			}
+			braces--
 			b.WriteString(")")
 		case ',':
+			if braces == 0 {
+				b.WriteString(",")
+				continue
+			}
 			b.WriteString("|")
 		case '[':
 			j := strings.IndexByte(glob[i:], ']')
 			if j > 0 {
-				b.WriteString(glob[i : i+j+1])
+				class := glob[i : i+j+1]
+				if strings.HasPrefix(class, "[!") {
+					class = "[^" + class[2:]
+				}
+				b.WriteString(class)
 				i += j
 			} else {
 				b.WriteString(`\[`)
