@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"math"
 	"os"
 	"os/exec"
@@ -26,8 +25,8 @@ type GrepDetails struct {
 	LinesTruncated    bool        `json:"linesTruncated,omitempty"`
 }
 
-// Grep searches file contents. It uses ripgrep when installed (respecting .gitignore) and falls
-// back to a Go walker that skips .git and node_modules.
+// Grep searches file contents. It uses ripgrep when installed and falls back to a Go walker that
+// also skips node_modules. Both leave out what .gitignore and .ignore files exclude.
 func Grep(cwd string) minyan.Tool {
 	const defaultLimit = 100
 	return minyan.Tool{
@@ -225,8 +224,11 @@ func grepRipgrep(ctx context.Context, rg, searchPath string, isDir bool, pattern
 	if literal {
 		args = append(args, "--fixed-strings")
 	}
-	if glob != "" {
-		args = append(args, "--glob", regexp.MustCompile(`^(!?)(?:\./)+`).ReplaceAllString(glob, "$1"))
+	keep := func(string) bool { return true }
+	if isDir {
+		var globArgs []string
+		globArgs, keep = rgGlob(glob)
+		args = append(args, globArgs...)
 	}
 	if ctxLines > 0 {
 		args = append(args, "--context", fmt.Sprint(ctxLines))
@@ -266,6 +268,9 @@ func grepRipgrep(ctx context.Context, rg, searchPath string, isDir bool, pattern
 		if json.Unmarshal(sc.Bytes(), &ev) != nil || (ev.Type != "match" && ev.Type != "context") || ev.Data.LineNumber == nil {
 			continue
 		}
+		if !keep(g.rel(ev.Data.Path.String())) {
+			continue
+		}
 		if !g.add(ev.Data.Path.String(), *ev.Data.LineNumber, ev.Data.Lines.String(), ev.Type == "match") {
 			stopped = true
 			cancel()
@@ -301,16 +306,13 @@ func grepWalk(ctx context.Context, searchPath string, isDir bool, pattern, glob 
 	if err != nil {
 		return fmt.Errorf("regex parse error: %v", err)
 	}
-	var gm *regexp.Regexp
-	if glob != "" {
-		gm = globRegexp(strings.TrimPrefix(glob, "./"))
-	}
+	keep := globFilter(glob)
 	files, err := walkFiles(ctx, searchPath, isDir)
 	if err != nil {
 		return err
 	}
 	for _, f := range files {
-		if gm != nil && !matchGlob(gm, glob, g.rel(f)) {
+		if isDir && !keep(g.rel(f)) {
 			continue
 		}
 		data, err := os.ReadFile(f)
@@ -356,31 +358,57 @@ func isBinary(b []byte) bool {
 	return false
 }
 
-var skipDirs = map[string]bool{".git": true, "node_modules": true}
+var skipNames = map[string]bool{".git": true, "node_modules": true}
 
 func walkFiles(ctx context.Context, root string, isDir bool) ([]string, error) {
 	if !isDir {
 		return []string{root}, nil
 	}
 	var out []string
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	var walk func(dir string, ig ignores) error
+	walk = func(dir string, ig ignores) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			if p != root && skipDirs[d.Name()] {
-				return filepath.SkipDir
+		entries, _ := os.ReadDir(dir) // a directory that can't be read is left out
+		for _, e := range entries {
+			p := filepath.Join(dir, e.Name())
+			if skipNames[e.Name()] || ig.match(p, e.IsDir()) {
+				continue
 			}
-			return nil
+			if !e.IsDir() {
+				out = append(out, p)
+			} else if err := walk(p, ig.enter(p)); err != nil {
+				return err
+			}
 		}
-		out = append(out, p)
 		return nil
-	})
+	}
+	err := walk(root, ignoresAt(root))
 	sort.Strings(out)
 	return out, err
+}
+
+// globFilter reports which paths, relative to the search directory, a glob of the model selects.
+// A leading "!" selects all others.
+func globFilter(glob string) func(rel string) bool {
+	glob, not := strings.CutPrefix(glob, "!")
+	glob = strings.TrimPrefix(glob, "./")
+	if glob == "" {
+		return func(string) bool { return true }
+	}
+	re := globRegexp(strings.TrimPrefix(glob, "/"))
+	return func(rel string) bool { return matchGlob(re, glob, rel) != not }
+}
+
+// rgGlob is globFilter for ripgrep, whose --glob can't be used: it brings back ignored files, even
+// those in .git. A glob for file names becomes a file type, which doesn't, so that ripgrep need not
+// search the other files. The results still have to pass the filter.
+func rgGlob(glob string) (args []string, keep func(rel string) bool) {
+	if name := strings.TrimPrefix(glob, "./"); name != "" && !strings.ContainsAny(name, "/:!") {
+		args = []string{"--type-add", "wanted:" + name, "--type", "wanted"}
+	}
+	return args, globFilter(glob)
 }
 
 // globRegexp converts a gitignore-style glob (**, *, ?, {a,b}, [..]) to a regexp.
@@ -391,6 +419,11 @@ func globRegexp(glob string) *regexp.Regexp {
 	for i := 0; i < len(glob); i++ {
 		c := glob[i]
 		switch c {
+		case '\\':
+			i++
+			if i < len(glob) {
+				b.WriteString(regexp.QuoteMeta(glob[i : i+1]))
+			}
 		case '*':
 			if i+1 < len(glob) && glob[i+1] == '*' {
 				i++
@@ -487,12 +520,10 @@ func Find(cwd string) minyan.Tool {
 			if a.Limit != nil && *a.Limit > 0 {
 				limit = int(*a.Limit)
 			}
-			pattern := strings.TrimPrefix(a.Pattern, "./")
-			re := globRegexp(pattern)
-
 			var rels []string
 			if rg, err := exec.LookPath("rg"); err == nil {
-				cmd := exec.CommandContext(ctx, rg, "--no-config", "--files", "--hidden", "--glob", "!.git", "--glob", pattern)
+				args, keep := rgGlob(a.Pattern)
+				cmd := exec.CommandContext(ctx, rg, append([]string{"--no-config", "--files", "--hidden", "--glob", "!.git"}, args...)...)
 				cmd.Dir = dir
 				out, err := cmd.Output()
 				var ee *exec.ExitError
@@ -500,8 +531,8 @@ func Find(cwd string) minyan.Tool {
 					return minyan.ToolResult{}, fmt.Errorf("find failed: %v", err)
 				}
 				for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-					if l != "" {
-						rels = append(rels, filepath.ToSlash(strings.TrimPrefix(l, "./")))
+					if l = filepath.ToSlash(strings.TrimPrefix(l, "./")); l != "" && keep(l) {
+						rels = append(rels, l)
 					}
 				}
 			} else {
@@ -509,10 +540,11 @@ func Find(cwd string) minyan.Tool {
 				if err != nil {
 					return minyan.ToolResult{}, err
 				}
+				keep := globFilter(a.Pattern)
 				for _, f := range files {
 					r, _ := filepath.Rel(dir, f)
 					r = filepath.ToSlash(r)
-					if matchGlob(re, pattern, r) {
+					if keep(r) {
 						rels = append(rels, r)
 					}
 				}

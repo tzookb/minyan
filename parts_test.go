@@ -74,6 +74,13 @@ func TestToolResultFiles(t *testing.T) {
 	if got := roles(LoopConfig{}); got != "user assistant tool assistant user " {
 		t.Fatalf("off: %s", got)
 	}
+	// The model hears about what it doesn't get, and only then.
+	if got := DefaultConvertToLLM(msgs)[2].Content[0].ToolOutput; got != "an image\n[image/png: you cannot see it]" {
+		t.Fatalf("off: %q", got)
+	}
+	if got := ConvertWithFiles(msgs)[2].Content[0].ToolOutput; got != "an image" {
+		t.Fatalf("on: %q", got)
+	}
 	// Both results come first, then both files.
 	if got := roles(LoopConfig{ToolResultFiles: true}); got != "user assistant tool user assistant user " {
 		t.Fatalf("on: %s", got)

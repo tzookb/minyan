@@ -86,6 +86,30 @@ func TestRead(t *testing.T) {
 	}
 }
 
+func TestReadImage(t *testing.T) {
+	dir := t.TempDir()
+	png := "\x89PNG\r\n\x1a\n"
+	write := func(name, s string) { os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644) }
+	write("shot", png) // the bytes count, not the name
+	write("fake.png", "just text")
+	write("big.png", png+strings.Repeat("x", maxImageBytes))
+	write("old.bmp", "BM")
+
+	out, r, err := call(t, Read(dir), `{"path":"shot"}`)
+	if err != nil || out != "Read image file [image/png] (8B)" || len(r.Content) != 2 || r.Content[1].URL != minyan.Image("image/png", []byte(png)).URL {
+		t.Fatalf("image: %v %+v", err, r)
+	}
+	if out, r, err = call(t, Read(dir), `{"path":"fake.png"}`); err != nil || out != "just text" || len(r.Content) != 1 {
+		t.Fatalf("text named png: %v %+v", err, r)
+	}
+	if _, _, err = call(t, Read(dir), `{"path":"big.png"}`); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("big: %v", err)
+	}
+	if _, _, err = call(t, Read(dir), `{"path":"old.bmp"}`); err == nil || !strings.Contains(err.Error(), "PNG") {
+		t.Fatalf("bmp: %v", err)
+	}
+}
+
 func TestEdit(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.go")
