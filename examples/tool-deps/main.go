@@ -70,7 +70,7 @@ func main() {
 	store := &NoteStore{} // in a real app: opened once at startup, e.g. sql.Open(...)
 
 	a := minyan.New(minyan.Options{
-		Model:        anthropic.Chat("claude-opus-5-5"),
+		Model:        anthropic.Chat("claude-opus-5-6"),
 		SystemPrompt: "You keep notes for the user with add_note and list_notes.",
 		Tools:        []minyan.Tool{AddNoteTool(store), ListNotesTool(store)},
 	})

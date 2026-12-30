@@ -27,7 +27,7 @@ func main() {
 	codingTools := coding.Core(cwd)
 
 	a := minyan.New(minyan.Options{
-		Model: anthropic.Chat("claude-opus-5-5"), // reads ANTHROPIC_API_KEY
+		Model: anthropic.Chat("claude-opus-5-6"), // reads ANTHROPIC_API_KEY
 		SystemPrompt: prompt.Build(prompt.Options{
 			Instructions: "You help the user inspect files and run commands in " + cwd + ".",
 			Tools:        codingTools,

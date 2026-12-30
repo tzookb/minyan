@@ -155,7 +155,7 @@ func main() {
 	loop.Compaction.ContextWindow = 200_000
 
 	a := minyan.New(minyan.Options{
-		Model:        anthropic.Chat("claude-opus-5-5"), // reads ANTHROPIC_API_KEY
+		Model:        anthropic.Chat("claude-opus-5-6"), // reads ANTHROPIC_API_KEY
 		SystemPrompt: "You are chatting with the user in a terminal.",
 		// Fake tools (weather, time, museums, ...), all deferred: none of their definitions is in
 		// the model's context. The model searches for what it needs and the loop loads the match.

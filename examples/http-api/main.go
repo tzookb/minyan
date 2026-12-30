@@ -38,7 +38,7 @@ var weather = minyan.NewTool("get_weather", "Current weather for a city",
 // newAgent makes the agent for one request. Agents are cheap: they hold a transcript, no connection.
 func newAgent(stream minyan.StreamFn) *minyan.Agent {
 	return minyan.New(minyan.Options{
-		Model:        anthropic.Chat("claude-opus-5-5"), // reads ANTHROPIC_API_KEY
+		Model:        anthropic.Chat("claude-opus-5-6"), // reads ANTHROPIC_API_KEY
 		SystemPrompt: "Answer in one or two sentences.",
 		Tools:        []minyan.Tool{weather},
 		Loop:         minyan.LoopConfig{Stream: stream},

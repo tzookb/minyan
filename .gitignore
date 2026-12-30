@@ -2,3 +2,4 @@
 /trace.jsonl
 /model.json
 /partial-reply.json*
+.DS_Store
