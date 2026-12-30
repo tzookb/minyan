@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -306,6 +307,41 @@ func TestGlobRegexp(t *testing.T) {
 	} {
 		if got := globRegexp(tt.glob).MatchString(tt.name); got != tt.want {
 			t.Errorf("glob %q on %q = %v, want %v", tt.glob, tt.name, got, tt.want)
+		}
+	}
+}
+
+// ripgrep exits with 2 when it had to skip a directory it may not read. What it found still counts.
+func TestSearchSkipsWhatItCannotRead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in for ripgrep is a shell script")
+	}
+	bin := t.TempDir()
+	rg := func(stdout string) {
+		script := "#!/bin/sh\necho 'rg: ./secret: Permission denied' >&2\nprintf '%s' '" + stdout + "'\nexit 2\n"
+		if err := os.WriteFile(filepath.Join(bin, "rg"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	dir := t.TempDir()
+	run := func(tool minyan.Tool) (string, error) {
+		r, err := tool.Execute(context.Background(), "1", json.RawMessage(`{"pattern":"*"}`), nil)
+		return minyan.Message{Content: r.Content}.Text(), err
+	}
+
+	rg(`{"type":"match","data":{"path":{"text":"a.txt"},"lines":{"text":"hit\n"},"line_number":1}}`)
+	if out, err := run(Grep(dir)); err != nil || out != "a.txt:1: hit" {
+		t.Errorf("grep: %q, %v", out, err)
+	}
+	rg("a.txt")
+	if out, err := run(Find(dir)); err != nil || out != "a.txt" {
+		t.Errorf("find: %q, %v", out, err)
+	}
+	rg("")
+	for _, tool := range []minyan.Tool{Grep(dir), Find(dir)} {
+		if _, err := run(tool); err == nil || !strings.Contains(err.Error(), "Permission denied") {
+			t.Errorf("%s with nothing found: %v", tool.Name, err)
 		}
 	}
 }
