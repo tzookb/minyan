@@ -40,6 +40,7 @@ failure by returning an error.
 | `compaction.go` | summaries of long conversations; `LoadRecent` |
 | `plugin.go` | `Plugin`: tools and hooks that belong together |
 | `mcp/`, `prompt/`, `tools/coding/`, `bedrockauth/`, `plugins/telemetry/` | optional packages; the root never imports them |
+| `docs/` | the guides; `README.md` is only the way in |
 | `examples/` | runnable programs, one idea each |
 
 ## Rules
@@ -50,6 +51,8 @@ failure by returning an error.
   messages throws away the prompt cache.
 - Hooks and subscribers run without the agent's lock held.
 - Tests script the model with `LoopConfig.Stream`, so they need no API key.
-- When the public API changes, update `README.md`, `example_test.go` and this file with it.
+- When the public API changes, update the guide in `docs/`, `example_test.go` and
+  this file with it, and `README.md` if it shows that part.
+- Works on every vendor by default. What only one vendor can do is opt-in, and its guide says so.
 
 Check your work with `gofmt -l . && go vet ./... && go test -race ./...`.
