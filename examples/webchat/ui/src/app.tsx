@@ -1,5 +1,5 @@
 import * as React from "react"
-import { CircleAlertIcon, ClockIcon, LandmarkIcon, SquarePenIcon, UmbrellaIcon } from "lucide-react"
+import { ChartNoAxesColumnIcon, CircleAlertIcon, ClockIcon, LandmarkIcon, SquarePenIcon, UmbrellaIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Attachments } from "@/components/attachments"
@@ -11,7 +11,7 @@ import { MinyanMark } from "@/components/minyan-mark"
 import { PromptInput } from "@/components/prompt-input"
 import { QuickActions, type Page } from "@/components/quick-actions"
 import { Steps } from "@/components/steps"
-import { TokenUsage } from "@/components/token-usage"
+import { SessionSummary } from "@/components/session-summary"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Button } from "@/components/ui/button"
 import { Marker, MarkerContent } from "@/components/ui/marker"
@@ -27,13 +27,15 @@ import {
 import { SidebarInset, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useChat } from "@/hooks/use-chat"
-import { contextUsed, tokenUsage, toItems, type Block, type Item } from "@/lib/transcript"
+import { contextUsed, filesOf, sessionOf, toItems, totalOf, typedIn, type Attached, type Block, type Item } from "@/lib/transcript"
 
 const suggestions = [
   { icon: UmbrellaIcon, text: "Do I need an umbrella in Lisbon right now?" },
   { icon: LandmarkIcon, text: "Plan me an afternoon in Kyoto: a museum, then dinner" },
   { icon: ClockIcon, text: "What time is it in Oslo, and how clean is the air?" },
 ]
+
+const compactCount = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 })
 
 export function App() {
   const chat = useChat()
@@ -43,8 +45,11 @@ export function App() {
     [chat.messages, chat.live, chat.running, chat.compacting]
   )
   const used = React.useMemo(() => contextUsed(chat.messages), [chat.messages])
-  const usage = React.useMemo(() => tokenUsage(chat.messages), [chat.messages])
-  const modelName = (id: string) => chat.models.find((m) => m.id === id)?.name ?? id
+  const [summary, setSummary] = React.useState(false)
+  // A reply can name a dated version of the model that was asked for.
+  const modelName = (id: string) =>
+    (chat.models.find((m) => m.id === id) ?? chat.models.find((m) => id.startsWith(m.id + "-")))?.name ?? id
+  const session = React.useMemo(() => sessionOf(chat.messages, modelName), [chat.messages, chat.models])
   const first = items.find((item) => item.kind === "user")
   const title =
     chat.chats?.find((c) => c.id === chat.id)?.title ??
@@ -58,9 +63,30 @@ export function App() {
   return (
     <SidebarProvider className="h-dvh">
       <ChatList chat={chat} onPage={setPage} />
-      <QuickActions chat={chat} page={page} onPage={setPage} />
+      <QuickActions chat={chat} page={page} onPage={setPage} onSummary={() => setSummary(true)} />
+      <SessionSummary
+        open={summary}
+        onOpen={setSummary}
+        session={session}
+        contextUsed={used}
+        contextWindow={chat.contextWindow}
+      />
       <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
-        <Header title={title ?? (empty ? "" : "New chat")} onNew={chat.newChat} />
+        <Header title={title ?? (empty ? "" : "New chat")} onNew={chat.newChat}>
+          {!empty && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="ml-auto shrink-0 font-normal text-muted-foreground tabular-nums"
+              title="Session summary"
+              aria-label={`Session summary: ${totalOf(session.total)} tokens`}
+              onClick={() => setSummary(true)}
+            >
+              <ChartNoAxesColumnIcon />
+              {compactCount.format(totalOf(session.total))} tokens
+            </Button>
+          )}
+        </Header>
 
         <div className="flex min-h-0 grow basis-0 flex-col justify-end">
           {empty ? (
@@ -86,6 +112,19 @@ export function App() {
                         <Row item={item} modelName={modelName} active={chat.running && i === items.length - 1} />
                       </MessageScrollerItem>
                     ))}
+                    {chat.queued.map((m) => (
+                      <MessageScrollerItem key={m.id} messageId={m.id!}>
+                        <Message align="end">
+                          <MessageContent className="gap-1">
+                            <UserMessage text={typedIn(m)} files={filesOf(m)} className="opacity-60" />
+                            <MessageFooter className="gap-1.5 px-0 font-normal" role="status">
+                              <ClockIcon className="size-3" />
+                              Waiting for the model's next step
+                            </MessageFooter>
+                          </MessageContent>
+                        </Message>
+                      </MessageScrollerItem>
+                    ))}
                   </MessageScrollerContent>
                 </MessageScrollerViewport>
                 <MessageScrollerButton />
@@ -107,6 +146,7 @@ export function App() {
             models={chat.models}
             model={chat.model}
             running={chat.running}
+            sending={chat.sending}
             changingModel={chat.changingModel}
             contextUsed={used}
             contextWindow={chat.contextWindow}
@@ -114,7 +154,6 @@ export function App() {
             onSend={chat.send}
             onStop={chat.stop}
           />
-          {usage && <TokenUsage last={usage.last} total={usage.total} />}
         </div>
 
         {/* Holds the composer in the middle of an empty page, and lets it go with the first message. */}
@@ -146,7 +185,7 @@ export function App() {
   )
 }
 
-function Header({ title, onNew }: { title: string; onNew: () => void }) {
+function Header({ title, onNew, children }: { title: string; onNew: () => void; children?: React.ReactNode }) {
   const { state, isMobile } = useSidebar()
   return (
     <header className="flex h-12 shrink-0 items-center gap-1 px-2">
@@ -164,7 +203,23 @@ function Header({ title, onNew }: { title: string; onNew: () => void }) {
         </Tooltip>
       )}
       <h1 className="truncate px-1 text-sm font-medium">{title}</h1>
+      {children}
     </header>
+  )
+}
+
+function UserMessage({ text, files, className }: { text: string; files: Attached[]; className?: string }) {
+  return (
+    <>
+      {files.length > 0 && <Attachments files={files} className={cn("max-w-[80%] justify-end pb-1", className)} />}
+      {text && (
+        <Bubble align="end" variant="tinted" className={className}>
+          <BubbleContent className="rounded-2xl rounded-br-md px-4 py-2.5 text-[0.9375rem] whitespace-pre-wrap">
+            {text}
+          </BubbleContent>
+        </Bubble>
+      )}
+    </>
   )
 }
 
@@ -174,14 +229,7 @@ function Row({ item, modelName, active }: { item: Item; modelName: (id: string) 
       return (
         <Message align="end">
           <MessageContent className="gap-1">
-            {item.files.length > 0 && <Attachments files={item.files} className="max-w-[80%] justify-end pb-1" />}
-            {item.text && (
-              <Bubble align="end" variant="tinted">
-                <BubbleContent className="rounded-2xl rounded-br-md px-4 py-2.5 text-[0.9375rem] whitespace-pre-wrap">
-                  {item.text}
-                </BubbleContent>
-              </Bubble>
-            )}
+            <UserMessage text={item.text} files={item.files} />
             <Footer text={item.text} time={item.time} />
           </MessageContent>
         </Message>

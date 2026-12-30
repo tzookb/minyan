@@ -28,9 +28,9 @@ const textOf = (m: Message) =>
 
 // A part with a filename names an attached file; the rest of a user message was typed. The server
 // puts "3fa9c21b-" before the name the file had.
-const filesOf = (m: Message): Attached[] =>
+export const filesOf = (m: Message): Attached[] =>
   (m.content ?? []).flatMap((p) => (p.filename ? [{ name: p.filename.slice(9), image: p.url }] : []))
-const typedIn = (m: Message) => textOf({ ...m, content: m.content?.filter((p) => !p.filename) })
+export const typedIn = (m: Message) => textOf({ ...m, content: m.content?.filter((p) => !p.filename) })
 
 // toolCall names the tool that ran: minyan runs deferred tools through call_tool.
 function toolCall(part: Part) {
@@ -154,23 +154,61 @@ function tokensOf(m: Message): Tokens {
   }
 }
 
-const inputOf = (t: Tokens) => t.uncached + t.cacheRead + t.cacheWrite
+export const inputOf = (t: Tokens) => t.uncached + t.cacheRead + t.cacheWrite
+export const totalOf = (t: Tokens) => inputOf(t) + t.output
 
-// tokenUsage is what the last assistant message used and the sum over the conversation, including
-// the calls that wrote compaction summaries. It is null until a reply has reported its usage.
-export function tokenUsage(messages: Message[]): { last: Tokens; total: Tokens } | null {
-  let last: Tokens | null = null
-  const total: Tokens = { uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
-  for (const m of messages) {
-    const t = tokensOf(m)
-    total.uncached += t.uncached
-    total.cacheRead += t.cacheRead
-    total.cacheWrite += t.cacheWrite
-    total.output += t.output
-    // A failed or stopped reply reports nothing.
-    if (m.role === "assistant" && inputOf(t) + t.output > 0) last = t
+const noTokens = (): Tokens => ({ uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0 })
+
+function add(to: Tokens, t: Tokens) {
+  to.uncached += t.uncached
+  to.cacheRead += t.cacheRead
+  to.cacheWrite += t.cacheWrite
+  to.output += t.output
+}
+
+export type Session = {
+  total: Tokens
+  last: Tokens | null // the last model call that reported its usage
+  models: { model: string /* its name */; calls: number; tokens: Tokens }[] // most tokens first
+  compactions: { count: number; tokens: Tokens }
+  questions: number
+  toolCalls: number
+  started?: number
+  updated?: number
+}
+
+// sessionOf sums up the whole conversation. Summaries of earlier messages are model calls too: they
+// are part of the total and of their model, and counted apart as well. A stopped or failed reply
+// reports no usage, so what it cost is missing.
+export function sessionOf(messages: Message[], modelName: (id: string) => string): Session {
+  const s: Session = {
+    total: noTokens(), last: null, models: [], compactions: { count: 0, tokens: noTokens() }, questions: 0, toolCalls: 0,
   }
-  return last && { last, total }
+  for (const m of messages) {
+    const compaction = m.customType === "compaction"
+    if (m.role === "user") s.questions++
+    if (m.role === "toolResult") s.toolCalls++
+    if (m.timestamp && m.role !== "custom") {
+      s.started ??= m.timestamp
+      s.updated = m.timestamp
+    }
+    if (m.role !== "assistant" && !compaction) continue
+    const t = tokensOf(m)
+    if (compaction) {
+      s.compactions.count++
+      add(s.compactions.tokens, t)
+    }
+    if (totalOf(t) === 0) continue
+    if (!compaction) s.last = t
+    add(s.total, t)
+    const name = modelName(m.model ?? "")
+    let row = s.models.find((r) => r.model === name)
+    if (!row) s.models.push((row = { model: name, calls: 0, tokens: noTokens() }))
+    row.calls++
+    add(row.tokens, t)
+  }
+  s.models.sort((a, b) => totalOf(b.tokens) - totalOf(a.tokens))
+  return s
 }
 
 // contextUsed is how many tokens the conversation took at the last reply, or null when that is not

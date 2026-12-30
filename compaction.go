@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 
@@ -107,6 +108,37 @@ func compactionData(m Message) (CompactionData, bool) {
 		}
 	}
 	return d, d.Summary != ""
+}
+
+// LoadRecent reads a saved conversation from its newest message back, only as far as the model needs,
+// and returns what it read in transcript order, for Options.Messages. That is everything from the
+// FirstKeptID of the latest compaction on, or the whole conversation when it was never compacted.
+// An agent started with it sends the model the same as one started with every message.
+//
+// newestFirst is typically a query sorted by descending position; it is not read any further than
+// needed. An error from it ends the reading and is returned.
+//
+// The agent's Messages then starts at the oldest message returned here. Append new messages to your
+// storage as they arrive (message_end) rather than replacing the conversation with Messages.
+func LoadRecent(newestFirst iter.Seq2[Message, error]) ([]Message, error) {
+	var out []Message
+	firstKept := ""
+	for m, err := range newestFirst {
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+		if firstKept == "" {
+			// Only the latest one counts: older compactions are part of its summary.
+			if d, ok := compactionData(m); ok {
+				firstKept = d.FirstKeptID
+			}
+		} else if m.ID == firstKept {
+			break
+		}
+	}
+	slices.Reverse(out)
+	return out, nil
 }
 
 // compacted is a transcript as its latest compaction leaves it.

@@ -37,9 +37,9 @@ failure by returning an error.
 | `parts.go` | `Text`, `Image`, `File` and their JSON form |
 | `stream.go`, `caching.go`, `servercalls.go` | the model call through goai, prompt caching, the vendor's own tool calls |
 | `deferred.go` | tools the model searches for |
-| `compaction.go` | summaries of long conversations |
+| `compaction.go` | summaries of long conversations; `LoadRecent` |
 | `plugin.go` | `Plugin`: tools and hooks that belong together |
-| `mcp/`, `prompt/`, `tools/coding/`, `bedrockauth/` | optional packages; the root never imports them |
+| `mcp/`, `prompt/`, `tools/coding/`, `bedrockauth/`, `plugins/telemetry/` | optional packages; the root never imports them |
 | `examples/` | runnable programs, one idea each |
 
 ## Rules

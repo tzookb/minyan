@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/tzookb/minyan"
 	"github.com/zendev-sh/goai/provider/anthropic"
@@ -84,6 +86,39 @@ func ExampleAgent_Stream() {
 	// Output: Sunny in Lisbon
 }
 
+func ExampleLoadRecent() {
+	// What a database holds, oldest first. The compaction replaced messages 1 and 2 with a summary.
+	saved := []minyan.Message{
+		{ID: "1", Role: minyan.RoleUser, Content: minyan.Parts{minyan.Text("Plan me a trip")}},
+		{ID: "2", Role: minyan.RoleAssistant, Content: minyan.Parts{minyan.Text("Where to?")}},
+		{ID: "3", Role: minyan.RoleUser, Content: minyan.Parts{minyan.Text("Lisbon")}},
+		{ID: "4", Role: minyan.RoleCustom, CustomType: minyan.CompactionType,
+			Data: minyan.CompactionData{Summary: "The user wants to plan a trip.", FirstKeptID: "3"}},
+		{ID: "5", Role: minyan.RoleAssistant, Content: minyan.Parts{minyan.Text("How many days?")}},
+	}
+	// Stands in for a query with ORDER BY position DESC.
+	newestFirst := func(yield func(minyan.Message, error) bool) {
+		for _, m := range slices.Backward(saved) {
+			if !yield(m, nil) {
+				return
+			}
+		}
+	}
+
+	msgs, err := minyan.LoadRecent(newestFirst)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for _, m := range msgs {
+		fmt.Println(m.ID, m.Role)
+	}
+	// Output:
+	// 3 user
+	// 4 custom
+	// 5 assistant
+}
+
 func ExampleBlock() {
 	noDeletes := func(_ context.Context, c minyan.ToolCallContext) *minyan.BeforeToolCallResult {
 		if strings.HasPrefix(c.ToolCall.Name, "delete_") {
@@ -92,4 +127,19 @@ func ExampleBlock() {
 		return nil // let it run
 	}
 	_ = minyan.LoopConfig{BeforeToolCall: []minyan.BeforeToolCallHook{noDeletes}}
+}
+
+// A plugin that gives every tool a deadline.
+func ExamplePlugin_wrapToolCall() {
+	deadline := minyan.Plugin{
+		Name: "deadline",
+		WrapToolCall: func(next minyan.ToolCallFn) minyan.ToolCallFn {
+			return func(ctx context.Context, call minyan.ToolCall, onUpdate func(minyan.ToolResult)) (minyan.ToolResult, error) {
+				ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				defer cancel()
+				return next(ctx, call, onUpdate)
+			}
+		},
+	}
+	minyan.New(minyan.Options{Plugins: []minyan.Plugin{deadline}})
 }

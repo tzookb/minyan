@@ -27,6 +27,7 @@ export function PromptInput(props: {
   models: Model[]
   model: string
   running: boolean
+  sending: boolean
   changingModel: boolean
   contextUsed: number | null
   contextWindow: number
@@ -41,8 +42,8 @@ export function PromptInput(props: {
   const [reading, setReading] = React.useState(0) // files still being read
   const [problem, setProblem] = React.useState("")
   const [dragging, setDragging] = React.useState(false)
-  const canSend =
-    (text.trim() !== "" || files.length > 0) && reading === 0 && !props.running && !props.changingModel && props.model !== ""
+  const written = text.trim() !== "" || files.length > 0
+  const canSend = written && reading === 0 && !props.sending && !props.changingModel && props.model !== ""
 
   React.useEffect(() => input.current?.focus(), [])
 
@@ -126,7 +127,7 @@ export function PromptInput(props: {
           ref={input}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Ask about a city"
+          placeholder={props.running ? "Add a message for the model's next step" : "Ask about a city"}
           aria-label="Message"
           className="max-h-60 min-h-16 px-4 pt-3.5 text-base md:text-[0.9375rem]"
           onPaste={(e) => {
@@ -185,10 +186,10 @@ export function PromptInput(props: {
           {props.contextUsed !== null && props.contextWindow > 0 && (
             <ContextMeter used={props.contextUsed} size={props.contextWindow} />
           )}
-          {props.running ? (
+          {props.running && (
             <InputGroupButton
               type="button"
-              variant="default"
+              variant={written ? "outline" : "default"}
               size="icon-sm"
               className="rounded-xl"
               aria-label="Stop"
@@ -196,7 +197,8 @@ export function PromptInput(props: {
             >
               <SquareIcon className="fill-current" />
             </InputGroupButton>
-          ) : (
+          )}
+          {(!props.running || written) && (
             <InputGroupButton
               type="submit"
               variant="default"

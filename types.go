@@ -214,6 +214,9 @@ type BeforeToolCallHook func(ctx context.Context, c ToolCallContext) *BeforeTool
 // AfterToolCallHook runs after a tool executes. Return nil to leave the result unchanged.
 type AfterToolCallHook func(ctx context.Context, c ToolCallContext) *AfterToolCallResult
 
+// ToolCallFn runs one tool call. call.Arguments are the final ones, after the BeforeToolCall hooks.
+type ToolCallFn func(ctx context.Context, call ToolCall, onUpdate func(ToolResult)) (ToolResult, error)
+
 // TransformContextHook rewrites the messages sent to the model. It must not modify msgs in place.
 type TransformContextHook func(ctx context.Context, msgs []Message) []Message
 
@@ -327,6 +330,11 @@ type LoopConfig struct {
 	// AfterToolCall hooks run in order. Each hook sees the result as the hooks before it left
 	// it; when two hooks override the same field, the later one wins.
 	AfterToolCall []AfterToolCallHook
+	// WrapToolCall wraps the execution of a tool, between the BeforeToolCall and AfterToolCall
+	// hooks. Unlike those it can change the ctx the tool runs with, for example to set a deadline or
+	// a trace span, and call the tool again or not at all. It is asked once for every call that gets
+	// to run, so not for blocked ones. Calls can run in parallel.
+	WrapToolCall func(next ToolCallFn) ToolCallFn
 
 	// FinishTurn hooks all run, in order; none is skipped. TurnEnd from any hook wins, then
 	// TurnContinue. Each hook sees the decision so far in TurnContext.Decision.

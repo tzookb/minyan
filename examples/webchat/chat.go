@@ -64,13 +64,14 @@ type chat struct {
 	messages   []minyan.Message // the agent's transcript, in step with the updates sent
 	live       minyan.Parts     // what has arrived of the message being written
 	compacting bool
+	queued     []minyan.Message // sent during a reply, and not seen by the model yet
 	watchers   map[chan update]struct{}
 	window     int
 }
 
 // update is what the page receives while a reply is being written.
 type update struct {
-	Type    string          `json:"type"` // snapshot, text, thinking, compacting, message, error, done
+	Type    string          `json:"type"` // snapshot, text, thinking, compacting, message, queued, error, done
 	Text    string          `json:"text,omitempty"`
 	Message *minyan.Message `json:"message,omitempty"`
 	Chat    *snapshot       `json:"chat,omitempty"`
@@ -83,6 +84,7 @@ type snapshot struct {
 	Running    bool             `json:"running"`
 	Messages   []minyan.Message `json:"messages"`
 	Live       minyan.Parts     `json:"live"`
+	Queued     []minyan.Message `json:"queued"`
 	Compacting bool             `json:"compacting"`
 	Window     int              `json:"window"` // context window in tokens
 }
@@ -95,7 +97,8 @@ func (c *chat) snapshot() snapshot {
 
 func (c *chat) snapshotLocked() snapshot {
 	return snapshot{ID: c.id, Model: c.model, Running: c.running, Compacting: c.compacting, Window: c.window,
-		Messages: append([]minyan.Message{}, c.messages...), Live: slices.Clone(c.live)}
+		Messages: append([]minyan.Message{}, c.messages...), Live: slices.Clone(c.live),
+		Queued: append([]minyan.Message{}, c.queued...)}
 }
 
 // watch returns the conversation as it is now and a channel with every update after that. The
@@ -126,6 +129,10 @@ func (c *chat) unwatch(ch chan update) {
 func (c *chat) emit(u update) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.emitLocked(u)
+}
+
+func (c *chat) emitLocked(u update) {
 	switch u.Type {
 	case "text":
 		c.addLive(provider.PartText, u.Text)
@@ -136,6 +143,8 @@ func (c *chat) emit(u update) {
 	case "message":
 		c.messages = append(c.messages, *u.Message)
 		c.live, c.compacting = nil, false
+	case "queued":
+		c.queued = append(c.queued, *u.Message)
 	case "error":
 		c.compacting = false
 	case "done":
@@ -192,19 +201,57 @@ func (c *chat) setModel(id string) error {
 	return nil
 }
 
-// begin claims the conversation for one run and returns its updates; send releases it.
-func (c *chat) begin() (chan update, error) {
+// begin claims the conversation to answer msg and returns the updates; the caller goes on with send,
+// which releases it. While a reply is in progress it queues msg instead and returns nil: the model
+// gets it at its next step, and the pages that watch the reply see it there.
+//
+// The queue is the chat's own, not Agent.Steer, so that the page can show what is waiting, and so
+// that c.mu covers both "is a reply in progress?" and the queue: no message can slip in between the
+// last look at the queue and the end of the reply.
+func (c *chat) begin(msg minyan.Message) chan update {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.running {
-		return nil, errBusy
+		// The ID it will have in the transcript, so the page can tell when it got there.
+		msg = minyan.LinkMessages(nil, msg)[0]
+		c.emitLocked(update{Type: "queued", Message: &msg})
+		return nil
 	}
 	c.running = true
-	return c.watchLocked(), nil
+	return c.watchLocked()
 }
 
-// send prompts the agent, saves every message as it finishes, and emits the progress. It returns
-// when the run ends.
+// takeQueued is the agent's GetSteeringMessages hook: it hands over the next queued message. The
+// message is saved like any other, when it joins the transcript.
+func (c *chat) takeQueued() []minyan.Message {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.takeLocked()
+}
+
+func (c *chat) takeLocked() []minyan.Message {
+	if len(c.queued) == 0 {
+		return nil
+	}
+	next := c.queued[:1:1]
+	c.queued = c.queued[1:]
+	return next
+}
+
+// finish ends the reply, unless a message is still waiting: one that came as the run ended, or whose
+// run was stopped. Then it returns that message to go on with.
+func (c *chat) finish() []minyan.Message {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if next := c.takeLocked(); next != nil {
+		return next
+	}
+	c.emitLocked(update{Type: "done"})
+	return nil
+}
+
+// send answers msg and what is queued meanwhile, saves every message as it finishes, and emits the
+// progress.
 func (c *chat) send(ctx context.Context, msg minyan.Message) {
 	unsubscribe := c.agent.Subscribe(func(e minyan.Event) {
 		switch e.Type {
@@ -230,14 +277,15 @@ func (c *chat) send(ctx context.Context, msg minyan.Message) {
 			c.emit(update{Type: "message", Message: e.Message})
 		}
 	})
-	_, err := c.agent.Send(ctx, msg)
-	unsubscribe()
-	// The page shows a failed model call from its message.
-	var failed *minyan.RunError
-	if err != nil && !errors.As(err, &failed) {
-		c.emit(update{Type: "error", Text: err.Error()})
+	defer unsubscribe()
+	for next := []minyan.Message{msg}; len(next) > 0; next = c.finish() {
+		_, err := c.agent.Send(ctx, next...)
+		// The page shows a failed model call from its message.
+		var failed *minyan.RunError
+		if err != nil && !errors.As(err, &failed) {
+			c.emit(update{Type: "error", Text: err.Error()})
+		}
 	}
-	c.emit(update{Type: "done"})
 }
 
 // chats opens conversations on demand and keeps them open.
@@ -327,6 +375,8 @@ func (s *chats) start(id string, f *os.File, msgs []minyan.Message) *chat {
 			StreamOptions:   minyan.StreamOptions{PromptCaching: true},
 			Compaction:      minyan.Compaction{ContextWindow: s.window},
 			ToolResultFiles: true, // filesPlugin needs it for images and PDFs
+			// Messages sent during a reply.
+			GetSteeringMessages: []minyan.GetMessagesHook{c.takeQueued},
 		},
 	})
 	c.messages = c.agent.Messages()

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/tzookb/minyan"
 	"github.com/zendev-sh/goai/provider"
@@ -63,6 +66,7 @@ type chatReply struct {
 	ID, Model string
 	Running   bool
 	Messages  []minyan.Message
+	Queued    []minyan.Message
 }
 
 func (c client) chat(method, path string, body any) (out chatReply) {
@@ -101,10 +105,14 @@ func TestChangeModelAndReopen(t *testing.T) {
 	}
 }
 
-func TestBusyAndStop(t *testing.T) {
-	started := make(chan struct{})
-	c := serve(t, t.TempDir(), func(ctx context.Context, _ provider.LanguageModel, _ minyan.StreamRequest, _ func(minyan.StreamEvent)) minyan.Message {
-		close(started)
+func TestQueueAndStop(t *testing.T) {
+	started := make(chan struct{}, 1)
+	c := serve(t, t.TempDir(), func(ctx context.Context, _ provider.LanguageModel, req minyan.StreamRequest, _ func(minyan.StreamEvent)) minyan.Message {
+		last := req.Messages[len(req.Messages)-1].Content
+		if text := last[len(last)-1].Text; text != "hi" {
+			return minyan.Assistant("re: " + text)
+		}
+		started <- struct{}{}
 		<-ctx.Done()
 		return minyan.Message{Role: minyan.RoleAssistant, StopReason: minyan.StopAborted, ErrorMessage: "aborted"}
 	})
@@ -121,13 +129,63 @@ func TestBusyAndStop(t *testing.T) {
 	hangUp()
 	res.Body.Close()
 
-	c.do("POST", path+"/messages", map[string]string{"text": "two"}, 409)
+	c.do("POST", path+"/messages", map[string]string{"text": "two"}, 202)
+	c.do("POST", path+"/messages", map[string]string{"text": "three"}, 202)
 	c.do("PUT", path+"/model", map[string]string{"model": models[1].ID}, 409)
+	queued := c.chat("GET", path, nil).Queued
+	if len(queued) != 2 || queued[0].Text() != "two" || queued[0].ID == "" {
+		t.Fatalf("queued: %+v", queued)
+	}
+
+	// Stopping the reply goes on with what was queued.
 	c.do("POST", path+"/stop", nil, 204)
 	for c.chat("GET", path, nil).Running {
+		time.Sleep(time.Millisecond)
 	}
-	if got := c.chat("GET", path, nil); len(got.Messages) != 3 {
-		t.Fatalf("messages: %+v", got.Messages)
+	got := c.chat("GET", path, nil)
+	texts, last := []string{}, 0
+	for i, m := range got.Messages[1:] { // after the model
+		texts = append(texts, m.Text())
+		if m.ID == queued[0].ID {
+			last = i
+		}
+	}
+	// "three" is picked up as the run for "two" starts, so one reply answers both.
+	if s := strings.Join(texts, ","); s != "hi,,two,three,re: three" || last != 2 || len(got.Queued) != 0 {
+		t.Fatalf("messages: %s, queued: %+v", s, got.Queued)
+	}
+}
+
+// Messages keep arriving as replies end: each has to reach the model.
+func TestNoQueuedMessageIsLost(t *testing.T) {
+	c := serveWindow(t, t.TempDir(), echo, 200_000)
+	path := "/chats/" + c.chat("POST", "/chats", map[string]string{"model": models[0].ID}).ID
+	const n = 50
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			res, err := http.Post(c.url+path+"/messages", "application/json", strings.NewReader(fmt.Sprintf(`{"text":"%d"}`, i)))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = io.Copy(io.Discard, res.Body)
+			res.Body.Close()
+		})
+	}
+	wg.Wait()
+	for c.chat("GET", path, nil).Running {
+		time.Sleep(time.Millisecond)
+	}
+	got := c.chat("GET", path, nil)
+	sent := map[string]bool{}
+	for _, m := range got.Messages {
+		if m.Role == minyan.RoleUser {
+			sent[m.Text()] = true
+		}
+	}
+	if last := got.Messages[len(got.Messages)-1]; len(sent) != n || last.Role != minyan.RoleAssistant || len(got.Queued) != 0 {
+		t.Fatalf("%d of %d sent, last from %s, queued: %+v", len(sent), n, last.Role, got.Queued)
 	}
 }
 
@@ -187,10 +245,7 @@ func TestJoinReplyInProgress(t *testing.T) {
 
 func TestSlowPageIsDropped(t *testing.T) {
 	c := &chat{watchers: map[chan update]struct{}{}}
-	ch, err := c.begin()
-	if err != nil {
-		t.Fatal(err)
-	}
+	ch := c.begin(minyan.User("hi"))
 	for range cap(ch) + 1 { // nobody reads: this must not block
 		c.emit(update{Type: "text", Text: "x"})
 	}

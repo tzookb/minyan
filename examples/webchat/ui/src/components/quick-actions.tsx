@@ -2,6 +2,7 @@ import * as React from "react"
 import { Dialog } from "@base-ui/react/dialog"
 import {
   ArrowLeftIcon,
+  ChartNoAxesColumnIcon,
   CheckIcon,
   CpuIcon,
   MessageSquareIcon,
@@ -48,8 +49,9 @@ export function QuickActions(props: {
   chat: ReturnType<typeof useChat>
   page: Page | null // null: closed
   onPage: (page: Page | null) => void
+  onSummary: () => void
 }) {
-  const { chat, page, onPage } = props
+  const { chat, page, onPage, onSummary } = props
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -81,14 +83,20 @@ export function QuickActions(props: {
           className="fixed top-[14dvh] left-1/2 z-50 flex max-h-[min(28rem,72dvh)] w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 flex-col overflow-hidden rounded-2xl bg-popover text-popover-foreground shadow-2xl ring-1 ring-foreground/10 outline-none transition duration-150 data-ending-style:scale-98 data-ending-style:opacity-0 data-starting-style:scale-98 data-starting-style:opacity-0 motion-reduce:transition-none"
         >
           {/* A new key per page: each starts with an empty search. */}
-          {page !== null && <ActionList key={page} chat={chat} page={page} onPage={onPage} />}
+          {page !== null && <ActionList key={page} chat={chat} page={page} onPage={onPage} onSummary={onSummary} />}
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
   )
 }
 
-function ActionList({ chat, page, onPage }: { chat: ReturnType<typeof useChat>; page: Page; onPage: (page: Page | null) => void }) {
+function ActionList(props: {
+  chat: ReturnType<typeof useChat>
+  page: Page
+  onPage: (page: Page | null) => void
+  onSummary: () => void
+}) {
+  const { chat, page, onPage, onSummary } = props
   const { toggleSidebar, setOpenMobile } = useSidebar()
   const theme = useTheme()
   const [query, setQuery] = React.useState("")
@@ -129,6 +137,7 @@ function ActionList({ chat, page, onPage }: { chat: ReturnType<typeof useChat>; 
       { id: "chats", name: "Search chats", also: "find sessions conversations history", icon: SearchIcon, shortcut: "chats", run: () => onPage("chats") },
       { id: "attach", name: "Upload files", also: "attach add image pdf document", icon: PaperclipIcon, shortcut: "attach", run: done(pickFiles) },
       { id: "model", name: "Change model", also: chat.models.map((m) => m.name).join(" "), icon: CpuIcon, shortcut: "model", run: () => onPage("model") },
+      { id: "summary", name: "Session summary", also: "tokens usage total cost context", icon: ChartNoAxesColumnIcon, disabled: chat.id === null, run: done(onSummary) },
       { id: "theme", name: "Change theme", also: "dark light system appearance", icon: SunMoonIcon, shortcut: "theme", run: () => onPage("theme") },
       { id: "sidebar", name: "Toggle sidebar", also: "show hide", icon: PanelLeftIcon, shortcut: "sidebar", run: done(toggleSidebar) },
       ...(query.trim() ? chats : []),

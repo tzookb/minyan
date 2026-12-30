@@ -22,6 +22,7 @@ export type Message = {
   customType?: string
   data?: unknown
   timestamp?: number
+  model?: string // the model that wrote it
   usage?: Partial<Record<"InputTokens" | "OutputTokens" | "CacheReadTokens" | "CacheWriteTokens", number>>
 }
 
@@ -33,13 +34,14 @@ export type Chat = {
   running: boolean
   messages: Message[]
   live: Part[] // what has arrived of the message being written
+  queued: Message[] // sent during the reply, not seen by the model yet
   compacting: boolean
   window: number // the context window in tokens
 }
 
 export type Update =
   | { type: "text" | "thinking" | "error"; text: string }
-  | { type: "message"; message: Message }
+  | { type: "message" | "queued"; message: Message }
   | { type: "compacting" }
   | { type: "snapshot"; chat: Chat }
   | { type: "done" }
@@ -79,9 +81,12 @@ export const api = {
   },
 
   // send and watch resolve once the server has accepted the request. The result reads the stream:
-  // it calls onUpdate for every server-sent event and resolves when the stream ends.
-  send: async (id: string, text: string, files: string[]) =>
-    reader(await request("POST", chatPath(id) + "/messages", { text, files })),
+  // it calls onUpdate for every server-sent event and resolves when the stream ends. send gives null
+  // when a reply was in progress: the message is queued, and the stream of that reply goes on to it.
+  send: async (id: string, text: string, files: string[]) => {
+    const response = await request("POST", chatPath(id) + "/messages", { text, files })
+    return response.status === 202 ? null : reader(response)
+  },
   // watch starts with a snapshot of the conversation, then follows the reply in progress, if any.
   watch: async (id: string, signal: AbortSignal) =>
     reader(await request("GET", chatPath(id) + "/stream", undefined, signal)),

@@ -119,9 +119,10 @@ func (s *chats) sendMessage(w http.ResponseWriter, r *http.Request, c *chat) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	updates, err := c.begin()
-	if err != nil {
-		fail(w, err)
+	updates := c.begin(msg)
+	if updates == nil {
+		// Queued. The page follows the reply in progress, which goes on to this message.
+		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 	defer c.unwatch(updates)

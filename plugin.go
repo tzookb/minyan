@@ -35,6 +35,10 @@ type Plugin struct {
 	// outermost; the last one is closest to the model.
 	WrapStream func(next StreamFn) StreamFn
 
+	// WrapToolCall wraps the execution of every tool, see LoopConfig.WrapToolCall. The first
+	// plugin's wrapper is the outermost; the app's own in Options.Loop is closest to the tool.
+	WrapToolCall func(next ToolCallFn) ToolCallFn
+
 	// OnEvent receives every event, before the listeners added with Agent.Subscribe.
 	OnEvent func(Event)
 }
@@ -64,6 +68,14 @@ func addHooks(cfg LoopConfig, plugins []Plugin) LoopConfig {
 				cfg.Stream = GoaiStream
 			}
 			cfg.Stream = p.WrapStream(cfg.Stream)
+		}
+		if outer, inner := p.WrapToolCall, cfg.WrapToolCall; outer != nil {
+			cfg.WrapToolCall = func(next ToolCallFn) ToolCallFn {
+				if inner != nil {
+					next = inner(next)
+				}
+				return outer(next)
+			}
 		}
 	}
 	return cfg

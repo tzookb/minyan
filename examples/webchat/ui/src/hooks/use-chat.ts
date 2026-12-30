@@ -15,7 +15,9 @@ export function useChat() {
   const [id, setId] = React.useState<string | null>(null) // null: not started yet
   const [messages, setMessages] = React.useState<Message[]>([])
   const [live, setLive] = React.useState<Part[]>([]) // the message being written
+  const [queued, setQueued] = React.useState<Message[]>([]) // sent during the reply, not seen by the model yet
   const [running, setRunning] = React.useState(false)
+  const [sending, setSending] = React.useState(false) // a message is on its way to the server
   const [compacting, setCompacting] = React.useState(false)
   const [changingModel, setChangingModel] = React.useState(false)
   const [notice, setNotice] = React.useState("")
@@ -27,6 +29,8 @@ export function useChat() {
   const following = React.useRef<AbortController | null>(null)
   const nextView = () => {
     following.current?.abort()
+    setSending(false)
+    setQueued([])
     setView(++latest.current)
     return latest.current
   }
@@ -55,6 +59,7 @@ export function useChat() {
         setModel(u.chat.model)
         setMessages(u.chat.messages)
         setLive(u.chat.live)
+        setQueued(u.chat.queued)
         setCompacting(u.chat.compacting)
         setContextWindow(u.chat.window)
         setRunning(u.chat.running)
@@ -62,6 +67,7 @@ export function useChat() {
       case "text":
       case "thinking": {
         const type = u.type === "text" ? "text" : "reasoning"
+        setRunning(true) // the end of the reply before this one can arrive late
         setLive((parts) => {
           const last = parts.at(-1)
           return last?.type === type
@@ -77,6 +83,10 @@ export function useChat() {
         setLive([])
         setCompacting(false)
         setMessages((all) => [...all, u.message])
+        setQueued((all) => all.filter((m) => m.id !== u.message.id))
+        break
+      case "queued":
+        setQueued((all) => [...all, u.message])
         break
       case "error":
         setCompacting(false)
@@ -128,14 +138,19 @@ export function useChat() {
     }
   }
 
-  // send returns false when the message never reached the server, so it can be kept.
+  // send works during a reply too: the server queues the message for the model's next step. It returns
+  // false when the message never reached the server, so it can be kept.
   async function send(text: string, files: Attachment[] = []) {
     const mine = latest.current
     const current = () => mine === latest.current
     let sent = false
     let finished = false
-    setRunning(true)
-    setCompacting(false)
+    const joining = running // a reply is in progress, and another call shows it
+    setSending(true)
+    if (!joining) {
+      setRunning(true)
+      setCompacting(false)
+    }
     setNotice("")
     try {
       let to = id
@@ -152,6 +167,11 @@ export function useChat() {
       if (!current()) return true
       const read = await api.send(to, text, names)
       sent = true
+      if (current()) setSending(false)
+      if (read === null) {
+        if (!joining && current()) await follow(to, mine) // a reply that another page started
+        return true
+      }
       await read((u) => {
         if (u.type === "done") {
           finished = true
@@ -165,8 +185,11 @@ export function useChat() {
       }
     } catch (e) {
       if (!current()) return true
-      setLive([])
-      setRunning(false)
+      setSending(false)
+      if (!joining) {
+        setLive([])
+        setRunning(false)
+      }
       setNotice(errorText(e))
     }
     return sent
@@ -212,7 +235,7 @@ export function useChat() {
   }, [])
 
   return {
-    models, chats, model, id, messages, live, running, compacting, contextWindow, changingModel, notice, view,
+    models, chats, model, id, messages, live, queued, running, sending, compacting, contextWindow, changingModel, notice, view,
     newChat, open, send, stop, changeModel,
   }
 }

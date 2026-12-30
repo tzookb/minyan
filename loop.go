@@ -416,7 +416,7 @@ func executeToolCalls(ctx context.Context, c *Context, msg Message, calls []Tool
 			if imm != nil {
 				f = *imm
 			} else {
-				f = finalize(ctx, c, msg, p, execute(ctx, p, emit), cfg)
+				f = finalize(ctx, c, msg, p, execute(ctx, p, cfg, emit), cfg)
 			}
 			emitEnd(f, emit)
 			m := resultMessage(f, parent)
@@ -447,7 +447,7 @@ func executeToolCalls(ctx context.Context, c *Context, msg Message, calls []Tool
 			if ctx.Err() != nil {
 				f = outcome{call: p.call, result: errorResult("Operation aborted"), isError: true}
 			} else {
-				f = finalize(ctx, c, msg, p, execute(ctx, p, emit), cfg)
+				f = finalize(ctx, c, msg, p, execute(ctx, p, cfg, emit), cfg)
 			}
 			emitEnd(f, emit)
 			finals[i] = f
@@ -543,7 +543,7 @@ func prepareCall(ctx context.Context, c *Context, msg Message, tc ToolCall, cfg 
 	return prepared{call: tc, tool: tool, args: args}, nil
 }
 
-func execute(ctx context.Context, p prepared, emit EventSink) outcome {
+func execute(ctx context.Context, p prepared, cfg LoopConfig, emit EventSink) outcome {
 	var mu sync.Mutex
 	accepting := true
 	onUpdate := func(r ToolResult) {
@@ -556,7 +556,7 @@ func execute(ctx context.Context, p prepared, emit EventSink) outcome {
 		emit(Event{Type: EventToolUpdate, ToolCallID: p.call.ID, ToolName: p.call.Name, Args: p.call.Arguments, PartialResult: &rr})
 	}
 	start := time.Now()
-	res, err := safeExecute(ctx, p, onUpdate)
+	res, err := safeExecute(ctx, p, cfg.WrapToolCall, onUpdate)
 	d := time.Since(start).Milliseconds()
 	mu.Lock()
 	accepting = false
@@ -567,13 +567,23 @@ func execute(ctx context.Context, p prepared, emit EventSink) outcome {
 	return outcome{call: p.call, result: res, isError: res.IsError, durationMs: &d}
 }
 
-func safeExecute(ctx context.Context, p prepared, onUpdate func(ToolResult)) (res ToolResult, err error) {
-	defer func() {
+func safeExecute(ctx context.Context, p prepared, wrap func(ToolCallFn) ToolCallFn, onUpdate func(ToolResult)) (res ToolResult, err error) {
+	rescue := func(err *error) {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("tool %s panicked: %v", p.tool.Name, r)
+			*err = fmt.Errorf("tool %s panicked: %v", p.tool.Name, r)
 		}
-	}()
-	return p.tool.Execute(ctx, p.call.ID, p.args, onUpdate)
+	}
+	defer rescue(&err) // a panic in a wrapper
+	run := func(ctx context.Context, call ToolCall, onUpdate func(ToolResult)) (res ToolResult, err error) {
+		defer rescue(&err) // a panic in the tool, which wrappers see as an error
+		return p.tool.Execute(ctx, call.ID, call.Arguments, onUpdate)
+	}
+	if wrap != nil {
+		run = wrap(run)
+	}
+	call := p.call
+	call.Arguments = p.args
+	return run(ctx, call, onUpdate)
 }
 
 func finalize(ctx context.Context, c *Context, msg Message, p prepared, ex outcome, cfg LoopConfig) outcome {

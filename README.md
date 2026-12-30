@@ -100,6 +100,7 @@ Each capability is a field you set or a function you call.
 | Reasoning | `minyan.Options{ThinkingLevel: minyan.ThinkingHigh}` |
 | Hooks | `minyan.Options{Loop: minyan.LoopConfig{...}}` (see below) |
 | Tools and hooks that belong together | `minyan.Options{Plugins: []minyan.Plugin{...}}` (see [below](#plugins)) |
+| OpenTelemetry traces | `Plugins: []minyan.Plugin{telemetry.New(...)}` (see [below](#pluginstelemetry-opentelemetry-traces)) |
 | Live output | `for e, err := range a.Stream(ctx, question) { fmt.Print(e.TextDelta()) }`, or `a.Subscribe` |
 
 ### Tools
@@ -235,6 +236,7 @@ See [`examples/deferred-tools`](examples/deferred-tools).
 |---|---|---|
 | `BeforeToolCall` | before each tool call | block the call (first block wins) or rewrite its arguments |
 | `AfterToolCall` | after each tool call | override fields of the result |
+| `WrapToolCall` | around each tool that runs | change the `ctx` it gets, time it, call it again |
 | `TransformContext` | before each model call | prune or inject messages; each hook gets the previous one's output |
 | `ConvertToLLM` | before each model call | control exactly which messages are sent (single function) |
 | `FinishTurn` | after each turn | continue or end the run (end wins) |
@@ -285,13 +287,18 @@ minyan.New(minyan.Options{Model: model, Plugins: []minyan.Plugin{Billing(db), To
   So your `BeforeToolCall` sees the final arguments and your `AfterToolCall` has the last word.
 - **The model call.** `WrapStream` wraps the call itself: it gets the exact request, after all hooks,
   and the whole reply. Use it for logging, limits or a fallback model. The first plugin is the outermost.
+- **The tool call.** `WrapToolCall` wraps the execution of every tool that gets to run. It can change
+  the `ctx` the tool gets, for a deadline or a trace span, or call it again. Calls can run in parallel.
 - **All tools.** Hooks see every tool call, not only those of their plugin. Check `c.ToolCall.Name`.
 - **Changes.** `SetTools` and `SetSystemPrompt` replace your own tools and prompt. The plugins' stay.
 - **Name clashes.** `Prompt` returns an error when a plugin's tool has a name that is already taken.
 - **State.** Write a function that returns the plugin, as above, and call it once per agent if the
   plugin keeps state for a conversation.
 
-[`examples/plugin`](examples/plugin) stacks four of them on one agent. Copy the ones you need:
+The library comes with [`plugins/telemetry`](#pluginstelemetry-opentelemetry-traces), which traces
+runs with OpenTelemetry.
+
+[`examples/plugin`](examples/plugin) stacks four more on one agent. Copy the ones you need:
 
 | Plugin | Does | Uses |
 |---|---|---|
@@ -361,7 +368,8 @@ Call `a.ClearQueues()` before `a.Abort()` to drop them instead. To replace the r
 call `a.Abort()` and then `a.Steer(...)`, and let this loop answer.
 
 A chat that takes messages at any time also needs a lock around "is a run active? steer, else start
-one". [`examples/steer`](examples/steer) shows all of this in a terminal.
+one". [`examples/steer`](examples/steer) shows all of this in a terminal. [`examples/webchat`](examples/webchat)
+keeps a queue of its own through the `GetSteeringMessages` hook, so its page can show what is waiting.
 
 ### Errors
 
@@ -476,6 +484,26 @@ The transcript loses nothing. A compaction adds one message to it, which is save
 Every message has an `id` and the `parentId` of the one before it; `firstKeptId` is where the kept
 part starts. Use `minyan.LinkMessages` for messages you save yourself before `AppendMessages`.
 
+#### Loading only the end
+
+Passing the whole transcript as `Options.Messages` is always right. When conversations get long,
+`minyan.LoadRecent` reads one from the newest message back and stops where the model no longer needs
+more: at the `firstKeptId` of the latest compaction. The model is sent the same either way.
+
+```go
+// rows yields the saved messages: SELECT message FROM messages WHERE chat = $1 ORDER BY position DESC
+rows := func(yield func(minyan.Message, error) bool) { ... }
+
+msgs, err := minyan.LoadRecent(rows)
+a := minyan.New(minyan.Options{Model: model, Messages: msgs, Loop: loop})
+```
+
+`a.Messages()` then holds only that part. So append each new message to your storage on
+`message_end` instead of saving `a.Messages()` over the conversation, and read older messages, token
+totals and custom messages of your own from your storage.
+
+#### Good to know
+
 - **Cost.** A compaction is one extra model call, and the cached conversation starts over after it.
   `Compaction.Model` can be a cheaper model; its window has to fit the conversation too.
 - **Failure.** Without a complete summary the conversation stays as it was, and `compaction_end`
@@ -517,6 +545,35 @@ truncates. `grep` and `find` use ripgrep when it's installed.
 
 `bedrockauth.Options(cfg)` makes a goai Bedrock model use an `aws.Config`. See
 [Model credentials](#model-credentials).
+
+### `plugins/telemetry`: OpenTelemetry traces
+
+```go
+minyan.Options{Plugins: []minyan.Plugin{
+    telemetry.New(telemetry.Options{AgentName: "support", Provider: "anthropic"}),
+}}
+```
+
+Every run becomes one tree of spans, with the attribute names of OpenTelemetry's
+[GenAI conventions](https://github.com/open-telemetry/semantic-conventions-genai):
+
+```
+POST /chat                       your own span, from the ctx you pass to a.Prompt
+└── invoke_agent support         tokens of the whole run, error
+    ├── chat claude-opus-5-5     tokens, time to first chunk, finish reason, error
+    ├── execute_tool find_order  whether it failed
+    │   └── SELECT orders        spans the tool makes with its ctx, also those of agents it runs
+    └── chat claude-opus-5-5
+```
+
+- **Setup.** The plugin only creates spans. Your app sets up the OpenTelemetry SDK and its exporter.
+  The global tracer provider is used unless you set `TracerProvider`.
+- **Content.** Prompts, replies, tool arguments and results are left out. `CaptureContent: true`
+  records them, which puts whole conversations in your traces. Attached files are never recorded.
+- **State.** Call `telemetry.New` once per agent, and list it after your other plugins.
+- **Stability.** The conventions are still in development, so attribute names can change.
+
+It makes traces, not metrics. See [`examples/telemetry`](examples/telemetry).
 
 ### `mcp`: tools of MCP servers
 
@@ -592,6 +649,7 @@ go run ./examples/auth -config model.json   # credentials from a config: Anthrop
 ANTHROPIC_API_KEY=... go run ./examples/tool-args   # define a tool with NewTool
 ANTHROPIC_API_KEY=... go run ./examples/tool-context   # give tools the current user and device
 ANTHROPIC_API_KEY=... go run ./examples/plugin   # four plugins on one agent: to-do list, approval, token budget, tracing
+ANTHROPIC_API_KEY=... go run ./examples/telemetry   # OpenTelemetry spans of a run, printed
 ANTHROPIC_API_KEY=... go run ./examples/mcp   # tools of an MCP server
 ANTHROPIC_API_KEY=... go run ./examples/chat   # interactive: type, read the reply, type again
 ANTHROPIC_API_KEY=... go run ./examples/chat-persist -resume last   # the same, saved to disk and resumable

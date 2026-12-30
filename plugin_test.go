@@ -136,3 +136,52 @@ func TestPluginToolNameTaken(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPluginWrapToolCall(t *testing.T) {
+	type key struct{}
+	var log []string
+	wrap := func(name string) func(ToolCallFn) ToolCallFn {
+		return func(next ToolCallFn) ToolCallFn {
+			return func(ctx context.Context, call ToolCall, onUpdate func(ToolResult)) (ToolResult, error) {
+				path, _ := ctx.Value(key{}).(string)
+				log = append(log, name+" "+call.ID+" "+string(call.Arguments))
+				res, err := next(context.WithValue(ctx, key{}, path+name), call, onUpdate)
+				if err != nil {
+					log = append(log, name+" sees "+err.Error())
+				}
+				return res, err
+			}
+		}
+	}
+	path := NewTool("path", "", func(ctx context.Context, _ struct {
+		A int `json:"a,omitempty"`
+	}) (string, error) {
+		return ctx.Value(key{}).(string), nil
+	})
+	boom := NewTool("boom", "", func(context.Context, struct{}) (string, error) { panic("boom") })
+	never := NewTool("never", "", func(context.Context, struct{}) (string, error) { return "ran", nil })
+	s := &scripted{replies: []Message{
+		{Content: []provider.Part{toolCall("1", "path", `{"a":1}`), toolCall("2", "never", `{}`)}, StopReason: StopToolUse},
+		{Content: []provider.Part{toolCall("3", "boom", `{}`)}, StopReason: StopToolUse}, say("ok"),
+	}}
+	a := New(Options{Model: fakeModel{}, Tools: []Tool{path, boom, never},
+		Plugins: []Plugin{{Name: "a", WrapToolCall: wrap("a")}, {}, {Name: "b", WrapToolCall: wrap("b")}},
+		Loop: LoopConfig{Stream: s.fn, WrapToolCall: wrap("app"), ToolExecution: Sequential,
+			BeforeToolCall: []BeforeToolCallHook{func(_ context.Context, c ToolCallContext) *BeforeToolCallResult {
+				if c.ToolCall.Name == "never" {
+					return Block("no")
+				}
+				return &BeforeToolCallResult{Args: json.RawMessage(`{}`)}
+			}}}})
+	if _, err := a.Prompt(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.Messages()[2].Text(); got != "abapp" {
+		t.Errorf("the tool's ctx: %q", got)
+	}
+	want := "a 1 {}, b 1 {}, app 1 {}, a 3 {}, b 3 {}, app 3 {}, " +
+		"app sees tool boom panicked: boom, b sees tool boom panicked: boom, a sees tool boom panicked: boom"
+	if got := strings.Join(log, ", "); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
