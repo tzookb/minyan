@@ -46,7 +46,7 @@ failure by returning an error.
 | `deferred.go` | tools the model searches for |
 | `compaction.go` | summaries of long conversations; `LoadRecent` |
 | `plugin.go` | `Plugin`: tools and hooks that belong together |
-| `mcp/`, `prompt/`, `tools/coding/`, `bedrockauth/`, `plugins/telemetry/` | optional packages; the root never imports them |
+| `mcp/`, `prompt/`, `tools/coding/`, `bedrockauth/`, `plugins/telemetry/`, `plugins/subagents/` | optional packages; the root never imports them |
 | `docs/` | the guides; `README.md` is only the way in |
 | `examples/` | runnable programs, one idea each |
 | `apps/` | full apps built on the library, each its own Go module; see `apps/README.md` |

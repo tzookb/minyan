@@ -70,7 +70,8 @@ minyan.New(minyan.Options{Model: model, Plugins: []minyan.Plugin{Billing(db), To
   plugin keeps state for a conversation.
 
 The library comes with [`plugins/telemetry`](#pluginstelemetry-opentelemetry-traces), which traces
-runs with OpenTelemetry.
+runs with OpenTelemetry, and [`plugins/subagents`](#pluginssubagents-sub-agents-in-the-background),
+which lets an agent hand work to others.
 
 [`examples/plugin`](../examples/plugin) stacks four more on one agent. Copy the ones you need:
 
@@ -109,6 +110,46 @@ POST /chat                       your own span, from the ctx you pass to a.Promp
 - **Stability.** The conventions are still in development, so attribute names can change.
 
 It makes traces, not metrics. See [`examples/telemetry`](../examples/telemetry).
+
+## `plugins/subagents`: sub-agents in the background
+
+```go
+subs := subagents.New(subagents.Options{Agents: []subagents.Agent{{
+    Name:        "researcher",
+    Description: "Searches the web and reports what it found, with sources.",
+    New: func(conversationID string) *minyan.Agent {
+        return minyan.New(minyan.Options{Model: model, Tools: webTools, Loop: minyan.LoopConfig{MaxTurns: 30}})
+    },
+}}})
+defer subs.Close()
+
+a := minyan.New(minyan.Options{Model: model, Plugins: []minyan.Plugin{subs.Plugin()}})
+```
+
+A sub-agent is an ordinary `minyan.Agent` with its own model, prompt, tools and transcript. The main
+agent talks to it with three tools, which never change during a conversation:
+
+| Tool | Arguments | Does |
+|---|---|---|
+| `send_to_subagent` | `message`, `agent` | starts a conversation and returns its ID at once |
+| `send_to_subagent` | `message`, `conversation_id` | sends a follow-up. A sub-agent that is still working sees it at its next step |
+| `check_subagent` | `conversation_id`, `wait_seconds`, both optional | reports the status, the latest tool calls and the answer. Without an ID it lists all conversations |
+| `stop_subagent` | `conversation_id` | aborts the work. A follow-up lets it go on |
+
+- **Being told.** The main agent gets a short message when a sub-agent finishes, so it doesn't have to
+  poll: at its next step, or with the next prompt if its run is over by then. The message is a user
+  message in the transcript. The answer itself comes through `check_subagent`.
+- **Reacting right away.** `OnDone` is called when a sub-agent stops working. If the main agent is idle,
+  send it `subs.Notices()`. [`examples/subagents`](../examples/subagents) does this in a chat.
+- **One final answer.** With `WaitForAll: true`, `Prompt` doesn't return until all sub-agents are done
+  and the main agent has seen that. Use it for a script or a request that needs the whole answer.
+- **Lifetime.** The work goes on when the main agent's run ends or is aborted. It keeps the values of the
+  `ctx` passed to `Prompt`, such as the user, but not its deadline. `subs.Close()` stops everything.
+- **Limits.** `MaxRunning` caps how many work at the same time, and `MaxTurns` on each agent how long.
+  Neither is set by default.
+- **Watching.** Subscribe to the agent in `New` to show its progress. `subs.Conversations()` lists all of them.
+- **State.** Call `subagents.New` once per main agent. Conversations live in memory: after a restart
+  the main agent is told that an old ID is gone, and starts a new conversation.
 
 ## Lower level
 
