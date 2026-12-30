@@ -19,7 +19,7 @@ import (
 // echo answers with the model's id and how many messages it was sent.
 func echo(_ context.Context, m provider.LanguageModel, req agent.StreamRequest, on func(agent.StreamEvent)) agent.Message {
 	msg := agent.Message{Role: agent.RoleAssistant, StopReason: agent.StopStop, Model: m.ModelID()}
-	msg.Content = agent.UserText(m.ModelID() + " saw " + string(rune('0'+len(req.Messages)))).Content
+	msg.Content = agent.Parts{agent.Text(m.ModelID() + " saw " + string(rune('0'+len(req.Messages))))}
 	on(agent.StreamEvent{Type: "start", Partial: &msg})
 	on(agent.StreamEvent{Type: "text_delta", Delta: msg.Text(), Partial: &msg})
 	return msg
@@ -32,7 +32,7 @@ type client struct {
 
 func serve(t *testing.T, dir string, stream agent.StreamFn) client {
 	ctx, cancel := context.WithCancel(context.Background())
-	s := newChats(ctx, dir, stream)
+	s := newChats(ctx, dir, stream, 1000)
 	srv := httptest.NewServer(newServer(s))
 	t.Cleanup(func() { cancel(); srv.Close(); s.wait() })
 	return client{t, srv.URL + "/api"}
@@ -126,6 +126,74 @@ func TestBusyAndStop(t *testing.T) {
 	}
 }
 
+func TestJoinReplyInProgress(t *testing.T) {
+	half, finish := make(chan struct{}), make(chan struct{})
+	c := serve(t, t.TempDir(), func(_ context.Context, _ provider.LanguageModel, _ agent.StreamRequest, on func(agent.StreamEvent)) agent.Message {
+		msg := agent.AssistantText("hello")
+		on(agent.StreamEvent{Type: "start", Partial: &msg})
+		on(agent.StreamEvent{Type: "thinking_delta", Delta: "hmm", Partial: &msg})
+		on(agent.StreamEvent{Type: "text_delta", Delta: "h", Partial: &msg})
+		on(agent.StreamEvent{Type: "text_delta", Delta: "el", Partial: &msg})
+		close(half)
+		<-finish
+		on(agent.StreamEvent{Type: "text_delta", Delta: "lo", Partial: &msg})
+		return msg
+	})
+	path := "/chats/" + c.chat("POST", "/chats", map[string]string{"model": models[0].ID}).ID
+
+	ctx, reload := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, "POST", c.url+path+"/messages", strings.NewReader(`{"text":"hi"}`))
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-half
+	reload()
+	res.Body.Close()
+
+	// Two pages join in the middle: each gets what was written so far, then the rest, once.
+	var pages []*http.Response
+	for range 2 {
+		res, err := http.Get(c.url + path + "/stream")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		pages = append(pages, res)
+	}
+	close(finish)
+	for _, res := range pages {
+		b, _ := io.ReadAll(res.Body)
+		events := strings.Split(strings.TrimSpace(string(b)), "\n\n")
+		if len(events) != 4 || !strings.Contains(events[0], `"running":true`) ||
+			!strings.Contains(events[0], `"live":[{"type":"reasoning","text":"hmm"},{"type":"text","text":"hel"}]`) ||
+			events[1] != `data: {"type":"text","text":"lo"}` || !strings.Contains(events[2], `"type":"message"`) ||
+			events[3] != `data: {"type":"done"}` {
+			t.Fatalf("joined stream:\n%s", b)
+		}
+	}
+
+	// With no reply in progress the stream is the conversation and nothing else.
+	idle := string(c.do("GET", path+"/stream", nil, 200))
+	if strings.Count(idle, "data: ") != 1 || !strings.Contains(idle, `"running":false`) || !strings.Contains(idle, `"live":[]`) {
+		t.Fatalf("idle stream: %s", idle)
+	}
+}
+
+func TestSlowPageIsDropped(t *testing.T) {
+	c := &chat{watchers: map[chan update]struct{}{}}
+	ch, err := c.begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range cap(ch) + 1 { // nobody reads: this must not block
+		c.emit(update{Type: "text", Text: "x"})
+	}
+	if len(c.watchers) != 0 || len(c.live[0].Text) != cap(ch)+1 {
+		t.Fatalf("%d watchers, %d live", len(c.watchers), len(c.live[0].Text))
+	}
+}
+
 func TestOpenAfterCrash(t *testing.T) {
 	// The process died while a tool ran, and in the middle of writing a line.
 	dir := t.TempDir()
@@ -143,6 +211,35 @@ func TestOpenAfterCrash(t *testing.T) {
 	}
 	if msgs, _, err := readTranscript(file); err != nil || len(msgs) != 3 {
 		t.Fatalf("file: %d messages, %v", len(msgs), err)
+	}
+}
+
+func TestCompaction(t *testing.T) {
+	dir := t.TempDir()
+	c := serve(t, dir, echo)
+	path := "/chats/" + c.chat("POST", "/chats", map[string]string{"model": models[0].ID}).ID
+	big := map[string]string{"text": strings.Repeat("word ", 300)} // about 375 tokens
+	c.do("POST", path+"/messages", big, 200)
+	sse := string(c.do("POST", path+"/messages", big, 200))
+	if !strings.Contains(sse, `{"type":"compacting"}`) || !strings.Contains(sse, `"customType":"compaction"`) {
+		t.Fatalf("stream: %s", sse)
+	}
+
+	// Reopened, the page has every message and the model has the summary, the last exchange and
+	// the new message.
+	c = serve(t, dir, echo)
+	got := c.chat("GET", path, nil).Messages
+	if len(got) != 6 { // model, user, assistant, user, compaction, assistant
+		t.Fatalf("messages: %+v", got)
+	}
+	for i, m := range got {
+		if m.ID == "" || i > 0 && m.ParentID != got[i-1].ID {
+			t.Fatalf("message %d: id %q parent %q", i, m.ID, m.ParentID)
+		}
+	}
+	sse = string(c.do("POST", path+"/messages", map[string]string{"text": "hi"}, 200))
+	if !strings.Contains(sse, "saw 4") {
+		t.Fatalf("stream: %s", sse)
 	}
 }
 

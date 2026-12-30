@@ -51,7 +51,8 @@ const components = { code: Code }
 export function Markdown({ children, streaming }: { children: string; streaming: boolean }) {
   return (
     <Streamdown
-      className="leading-relaxed"
+      // Headings sized for a chat, not for a page.
+      className="leading-relaxed [&_h1]:text-xl [&_h2]:text-lg [&_h3]:text-base [&_h4]:text-base [&_h5]:text-base [&_h6]:text-base"
       components={components}
       controls={false}
       mode={streaming ? "streaming" : "static"}

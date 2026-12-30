@@ -34,6 +34,9 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:8080", "address to listen on")
 	// The same folder and format as examples/chat-persist, so its conversations show up here too.
 	dir := flag.String("dir", filepath.Join(home, ".pi-go", "chats"), "where conversations are saved")
+	// One size for every model in the picker, so it has to fit the smallest. A low number, such as
+	// 8000, is an easy way to see a compaction.
+	window := flag.Int("context-window", 200_000, "context window in tokens; longer conversations are compacted")
 	flag.Parse()
 
 	if os.Getenv("ANTHROPIC_API_KEY") == "" {
@@ -47,7 +50,7 @@ func main() {
 	defer cancel()
 
 	// Canceling stop also aborts the replies in progress, which are saved as far as they got.
-	chats := newChats(stop, *dir, agent.GoaiStream)
+	chats := newChats(stop, *dir, agent.GoaiStream, *window)
 	srv := &http.Server{Addr: *addr, Handler: newServer(chats), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-stop.Done()

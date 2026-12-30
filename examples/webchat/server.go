@@ -8,8 +8,6 @@ import (
 	"io/fs"
 	"net/http"
 	"strings"
-
-	"github.com/tzookb/pi-go/agent"
 )
 
 //go:embed all:web
@@ -21,6 +19,7 @@ var web embed.FS
 //	GET  /api/chats                saved conversations
 //	POST /api/chats                {"model"}  start a conversation
 //	GET  /api/chats/{id}           transcript, current model, whether a reply is in progress
+//	GET  /api/chats/{id}/stream    the same as SSE, then the rest of the reply in progress
 //	PUT  /api/chats/{id}/model     {"model"}  change the model
 //	POST /api/chats/{id}/messages  {"text"}   send a message; the reply streams back as SSE
 //	POST /api/chats/{id}/stop      stop the reply in progress
@@ -55,6 +54,8 @@ func newServer(s *chats) http.Handler {
 
 	mux.HandleFunc("GET /api/chats/{id}", s.with(func(w http.ResponseWriter, _ *http.Request, c *chat) { replyChat(w, c) }))
 
+	mux.HandleFunc("GET /api/chats/{id}/stream", s.with(watchChat))
+
 	mux.HandleFunc("PUT /api/chats/{id}/model", s.with(func(w http.ResponseWriter, r *http.Request, c *chat) {
 		var in struct{ Model string }
 		if !read(w, r, &in) {
@@ -87,43 +88,54 @@ func (s *chats) sendMessage(w http.ResponseWriter, r *http.Request, c *chat) {
 		http.Error(w, "the message is empty", http.StatusBadRequest)
 		return
 	}
-	if err := c.begin(); err != nil {
+	updates, err := c.begin()
+	if err != nil {
 		fail(w, err)
 		return
 	}
+	defer c.unwatch(updates)
+	// The run is not tied to this request: closing the page drops the updates, but the reply goes
+	// on and is saved. A page that opens the conversation meanwhile joins it with watchChat.
+	s.runs.Go(func() { c.send(s.ctx, in.Text) })
+	stream(w, r, updates)
+}
 
-	// The run is not tied to this request: closing the page drops the updates, but the reply is
-	// finished and saved, and is there when the page opens again.
-	updates := make(chan update, 64)
-	s.runs.Go(func() {
-		defer close(updates)
-		c.send(s.ctx, in.Text, func(u update) {
-			select {
-			case updates <- u:
-			case <-r.Context().Done():
-			}
-		})
-	})
+// watchChat sends the conversation as it is, then the rest of the reply in progress, if any.
+func watchChat(w http.ResponseWriter, r *http.Request, c *chat) {
+	now, updates := c.watch()
+	defer c.unwatch(updates)
+	stream(w, r, updates, update{Type: "snapshot", Chat: &now})
+}
 
+// stream sends first and then updates as server-sent events, until updates is closed or the page
+// goes away.
+func stream(w http.ResponseWriter, r *http.Request, updates <-chan update, first ...update) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	out := http.NewResponseController(w)
+	send := func(u update) error {
+		b, err := json.Marshal(u)
+		if err != nil {
+			b, _ = json.Marshal(update{Type: "error", Text: err.Error()})
+		}
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+			return err
+		}
+		return out.Flush()
+	}
+	for _, u := range first {
+		if send(u) != nil {
+			return
+		}
+	}
 	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case u, ok := <-updates:
-			if !ok {
+			if !ok || send(u) != nil {
 				return
 			}
-			b, err := json.Marshal(u)
-			if err != nil {
-				b, _ = json.Marshal(update{Type: "error", Text: err.Error()})
-			}
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
-				return
-			}
-			_ = out.Flush()
 		}
 	}
 }
@@ -140,16 +152,7 @@ func (s *chats) with(h func(http.ResponseWriter, *http.Request, *chat)) http.Han
 	}
 }
 
-func replyChat(w http.ResponseWriter, c *chat) {
-	// Read the state first: if the run ends in between, the page asks once more than it needs to,
-	// instead of missing the end of the reply.
-	model, running := c.state()
-	msgs := c.agent.Messages()
-	if msgs == nil {
-		msgs = []agent.Message{}
-	}
-	reply(w, map[string]any{"id": c.id, "model": model, "running": running, "messages": msgs})
-}
+func replyChat(w http.ResponseWriter, c *chat) { reply(w, c.snapshot()) }
 
 func read(w http.ResponseWriter, r *http.Request, v any) bool {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(v); err != nil {

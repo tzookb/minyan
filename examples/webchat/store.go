@@ -91,7 +91,7 @@ func missingResults(msgs []agent.Message) []agent.Message {
 				if !answered[tc.ID] {
 					out = append(out, agent.Message{
 						Role: agent.RoleToolResult, ToolCallID: tc.ID, ToolName: tc.Name, IsError: true,
-						Content:   agent.UserText("The app stopped before this tool finished.").Content,
+						Content:   agent.Parts{agent.Text("The app stopped before this tool finished.")},
 						Timestamp: time.Now().UnixMilli(),
 					})
 				}

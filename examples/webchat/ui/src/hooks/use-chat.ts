@@ -1,6 +1,6 @@
 import * as React from "react"
 
-import { api, type ChatRow, type Message, type Model, type Part } from "@/lib/api"
+import { api, type ChatRow, type Message, type Model, type Part, type Update } from "@/lib/api"
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -8,12 +8,14 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 // useChat holds the conversation on screen and the list of saved ones.
 export function useChat() {
   const [models, setModels] = React.useState<Model[]>([])
-  const [chats, setChats] = React.useState<ChatRow[]>([])
+  const [chats, setChats] = React.useState<ChatRow[] | null>(null) // null: loading
+  const [contextWindow, setContextWindow] = React.useState(0)
   const [model, setModel] = React.useState("")
   const [id, setId] = React.useState<string | null>(null) // null: not started yet
   const [messages, setMessages] = React.useState<Message[]>([])
   const [live, setLive] = React.useState<Part[]>([]) // the message being written
   const [running, setRunning] = React.useState(false)
+  const [compacting, setCompacting] = React.useState(false)
   const [changingModel, setChangingModel] = React.useState(false)
   const [notice, setNotice] = React.useState("")
 
@@ -21,7 +23,9 @@ export function useChat() {
   // and leaves the screen alone.
   const [view, setView] = React.useState(0)
   const latest = React.useRef(0)
+  const following = React.useRef<AbortController | null>(null)
   const nextView = () => {
+    following.current?.abort()
     setView(++latest.current)
     return latest.current
   }
@@ -31,7 +35,7 @@ export function useChat() {
     history.replaceState(null, "", next ? "#" + next : location.pathname)
   }
 
-  const refreshList = () => api.chats().then(setChats, () => {})
+  const refreshList = () => api.chats().then(setChats, () => setChats((all) => all ?? []))
 
   function newChat() {
     nextView()
@@ -42,26 +46,80 @@ export function useChat() {
     setNotice("")
   }
 
+  // apply shows one update of the reply in progress.
+  function apply(u: Update) {
+    switch (u.type) {
+      case "snapshot":
+        show(u.chat.id)
+        setModel(u.chat.model)
+        setMessages(u.chat.messages)
+        setLive(u.chat.live)
+        setCompacting(u.chat.compacting)
+        setContextWindow(u.chat.window)
+        setRunning(u.chat.running)
+        break
+      case "text":
+      case "thinking": {
+        const type = u.type === "text" ? "text" : "reasoning"
+        setLive((parts) => {
+          const last = parts.at(-1)
+          return last?.type === type
+            ? [...parts.slice(0, -1), { type, text: last.text + u.text }]
+            : [...parts, { type, text: u.text }]
+        })
+        break
+      }
+      case "compacting":
+        setCompacting(true)
+        break
+      case "message": // the finished message replaces what was streamed
+        setLive([])
+        setCompacting(false)
+        setMessages((all) => [...all, u.message])
+        break
+      case "error":
+        setCompacting(false)
+        setNotice(u.text)
+        break
+      case "done":
+        setRunning(false)
+    }
+  }
+
+  // follow shows a conversation and the reply in progress until it is finished. When the
+  // connection drops it joins again; it throws when the server can't be reached.
+  async function follow(to: string, mine: number) {
+    const abort = new AbortController()
+    following.current = abort
+    let joined = false
+    for (;;) {
+      const read = await api.watch(to, abort.signal)
+      let finished = false
+      await read((u) => {
+        if (mine !== latest.current) return
+        apply(u)
+        if (u.type === "snapshot") {
+          joined ||= u.chat.running
+          finished = !u.chat.running
+        }
+        if (u.type === "done") finished = true
+      }).catch(() => {}) // dropped
+      if (mine !== latest.current) return
+      if (finished) {
+        if (joined) void refreshList()
+        return
+      }
+      await sleep(700)
+      if (mine !== latest.current) return
+    }
+  }
+
   async function open(next: string) {
     const mine = nextView()
-    let waited = false
     setNotice("")
     setLive([])
     try {
-      for (;;) {
-        const chat = await api.get(next)
-        if (mine !== latest.current) return
-        show(chat.id)
-        setModel(chat.model)
-        setMessages(chat.messages)
-        setRunning(chat.running)
-        if (!chat.running) break
-        // The reply was started by an earlier visit: there is no stream to join, so ask again.
-        waited = true
-        await sleep(700)
-        if (mine !== latest.current) return
-      }
-      if (waited) void refreshList()
+      await follow(next, mine)
     } catch (e) {
       if (mine !== latest.current) return
       setRunning(false)
@@ -76,6 +134,7 @@ export function useChat() {
     let sent = false
     let finished = false
     setRunning(true)
+    setCompacting(false)
     setNotice("")
     try {
       let to = id
@@ -84,6 +143,7 @@ export function useChat() {
         if (!current()) return true
         show(chat.id)
         setMessages(chat.messages)
+        setContextWindow(chat.window)
         to = chat.id
       }
       const read = await api.send(to, text)
@@ -93,32 +153,11 @@ export function useChat() {
           finished = true
           void refreshList()
         }
-        if (!current()) return
-        switch (u.type) {
-          case "text":
-          case "thinking": {
-            const type = u.type === "text" ? "text" : "reasoning"
-            setLive((parts) => {
-              const last = parts.at(-1)
-              return last?.type === type
-                ? [...parts.slice(0, -1), { type, text: last.text + u.text }]
-                : [...parts, { type, text: u.text }]
-            })
-            break
-          }
-          case "message": // the finished message replaces what was streamed
-            setLive([])
-            setMessages((all) => [...all, u.message])
-            break
-          case "error":
-            setNotice(u.text)
-            break
-          case "done":
-            setRunning(false)
-        }
-      })
-      if (!finished) {
-        throw new Error("The connection dropped. Reopen the conversation to see the full reply.")
+        if (current()) apply(u)
+      }).catch(() => {}) // dropped
+      if (!finished && current()) {
+        await follow(to, mine)
+        void refreshList()
       }
     } catch (e) {
       if (!current()) return true
@@ -169,7 +208,7 @@ export function useChat() {
   }, [])
 
   return {
-    models, chats, model, id, messages, live, running, changingModel, notice, view,
+    models, chats, model, id, messages, live, running, compacting, contextWindow, changingModel, notice, view,
     newChat, open, send, stop, changeModel,
   }
 }

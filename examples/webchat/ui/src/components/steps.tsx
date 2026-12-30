@@ -1,27 +1,46 @@
 import * as React from "react"
-import { CircleCheckIcon, SearchIcon, WrenchIcon } from "lucide-react"
+import { CircleCheckIcon, LightbulbIcon, SearchIcon, WrenchIcon } from "lucide-react"
 
+import { PiMark } from "@/components/pi-mark"
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block"
-import { Spinner } from "@/components/ui/spinner"
 import {
   Trace,
   TraceCollapsible,
   TraceCollapsibleContent,
   TraceCollapsibleTrigger,
+  TraceDescription,
   TraceIcon,
   TraceLine,
   TraceTitle,
 } from "@/components/ui/trace"
 import type { Step } from "@/lib/transcript"
 
-// Steps is the Reasoning and Tool patterns of AI Elements in one trace.
+// Steps is what the agent did on the way to its answer. It is open while the agent is at it, and
+// folds into one line when it moves on.
 export function Steps({ steps }: { steps: Step[] }) {
+  const [open, setOpen] = React.useState<boolean>() // until clicked: open while working
+  const working = steps.some((s) => (s.kind === "tool" ? s.status === "running" : s.running))
+  const rows = steps.map((step, i) =>
+    step.kind === "reasoning" ? <ReasoningRow key={i} {...step} /> : <ToolRow key={i} {...step} />
+  )
+  if (steps.length === 1) return <Trace>{rows}</Trace>
+
+  const tools = steps.filter((s) => s.kind === "tool" && s.name !== "tool_search")
+  const failed = steps.filter((s) => s.kind === "tool" && s.status === "error").length
+  const used = tools.length === 1 ? "Used 1 tool" : `Used ${tools.length} tools`
   return (
-    <Trace>
-      {steps.map((step, i) =>
-        step.kind === "reasoning" ? <ReasoningRow key={i} {...step} /> : <ToolRow key={i} {...step} />
-      )}
-    </Trace>
+    <TraceCollapsible open={open ?? working} onOpenChange={setOpen}>
+      <TraceCollapsibleTrigger>
+        <TraceLine status={working ? "running" : undefined}>
+          <TraceIcon>{working ? <PiMark walking className="size-4" /> : <CircleCheckIcon />}</TraceIcon>
+          <TraceTitle>{working ? "Working on it" : tools.length > 0 ? used : "Thought it through"}</TraceTitle>
+          {failed > 0 && <TraceDescription>{failed} failed</TraceDescription>}
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent>
+        <Trace>{rows}</Trace>
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
   )
 }
 
@@ -29,7 +48,7 @@ function ReasoningRow({ text, running }: Extract<Step, { kind: "reasoning" }>) {
   const [open, setOpen] = React.useState<boolean>() // until clicked: open while it is written
   const line = (
     <TraceLine status={running ? "running" : undefined}>
-      <TraceIcon>{running ? <Spinner /> : <CircleCheckIcon />}</TraceIcon>
+      <TraceIcon>{running ? <PiMark walking className="size-4" /> : <LightbulbIcon />}</TraceIcon>
       <TraceTitle>{running ? "Thinking" : "Thought"}</TraceTitle>
     </TraceLine>
   )
@@ -44,22 +63,23 @@ function ReasoningRow({ text, running }: Extract<Step, { kind: "reasoning" }>) {
 
 function ToolRow({ name, input, status, result }: Extract<Step, { kind: "tool" }>) {
   const search = name === "tool_search"
-  const args = Object.entries(input)
-    .map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`)
+  const args = Object.values(input)
+    .map((value) => (typeof value === "string" ? value : JSON.stringify(value)))
     .join(", ")
-  const verb = { running: "Running", done: "Used", error: "Failed to run" }[status]
+  const words = name.replaceAll("_", " ")
   const line = (
     <TraceLine status={status === "done" ? undefined : status}>
       <TraceIcon>{search ? <SearchIcon /> : <WrenchIcon />}</TraceIcon>
       <TraceTitle>
         {search ? (
-          `Looked for a tool: ${input.query ?? ""}`
+          `Look for tools: ${input.query ?? ""}`
         ) : (
           <>
-            {verb} <span className="font-medium">{name}</span> {args}
+            <span className="font-medium">{words.charAt(0).toUpperCase() + words.slice(1)}</span> {args}
           </>
         )}
       </TraceTitle>
+      {status === "error" && <TraceDescription className="text-destructive">Failed</TraceDescription>}
     </TraceLine>
   )
   if (!result) return line

@@ -29,9 +29,9 @@ type model struct {
 // but reasoning is signed by the vendor that wrote it: to move one conversation between vendors,
 // drop the reasoning parts of earlier messages in a LoopConfig.TransformContext hook.
 var models = []model{
+	{"claude-haiku-5-5", "Haiku 5.5", claude},
 	{"claude-opus-5-6", "Opus 5.6", claude},
 	{"claude-sonnet-5-6", "Sonnet 5.6", claude},
-	{"claude-haiku-5-5", "Haiku 5.5", claude},
 	{"claude-fable-5-2", "Fable 5.2", claude},
 }
 
@@ -57,16 +57,111 @@ type chat struct {
 	agent *agent.Agent
 	file  *os.File
 
-	mu      sync.Mutex // guards the fields below, and changing the model against starting a run
-	model   string
-	running bool
+	mu         sync.Mutex // guards the fields below, and changing the model against starting a run
+	model      string
+	running    bool
+	messages   []agent.Message // the agent's transcript, in step with the updates sent
+	live       agent.Parts     // what has arrived of the message being written
+	compacting bool
+	watchers   map[chan update]struct{}
+	window     int
 }
 
 // update is what the page receives while a reply is being written.
 type update struct {
-	Type    string         `json:"type"` // text, thinking, message, error, done
+	Type    string         `json:"type"` // snapshot, text, thinking, compacting, message, error, done
 	Text    string         `json:"text,omitempty"`
 	Message *agent.Message `json:"message,omitempty"`
+	Chat    *snapshot      `json:"chat,omitempty"`
+}
+
+// snapshot is a conversation at one moment, including the message being written.
+type snapshot struct {
+	ID         string          `json:"id"`
+	Model      string          `json:"model"`
+	Running    bool            `json:"running"`
+	Messages   []agent.Message `json:"messages"`
+	Live       agent.Parts     `json:"live"`
+	Compacting bool            `json:"compacting"`
+	Window     int             `json:"window"` // context window in tokens
+}
+
+func (c *chat) snapshot() snapshot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.snapshotLocked()
+}
+
+func (c *chat) snapshotLocked() snapshot {
+	return snapshot{ID: c.id, Model: c.model, Running: c.running, Compacting: c.compacting, Window: c.window,
+		Messages: append([]agent.Message{}, c.messages...), Live: slices.Clone(c.live)}
+}
+
+// watch returns the conversation as it is now and a channel with every update after that. The
+// channel is closed when the run ends, and at once when there is none.
+func (c *chat) watch() (snapshot, chan update) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.snapshotLocked(), c.watchLocked()
+}
+
+func (c *chat) watchLocked() chan update {
+	ch := make(chan update, 1024)
+	if !c.running {
+		close(ch)
+		return ch
+	}
+	c.watchers[ch] = struct{}{}
+	return ch
+}
+
+func (c *chat) unwatch(ch chan update) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.watchers, ch)
+}
+
+// emit records an update and passes it to every page that is watching.
+func (c *chat) emit(u update) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch u.Type {
+	case "text":
+		c.addLive(provider.PartText, u.Text)
+	case "thinking":
+		c.addLive(provider.PartReasoning, u.Text)
+	case "compacting":
+		c.compacting = true
+	case "message":
+		c.messages = append(c.messages, *u.Message)
+		c.live, c.compacting = nil, false
+	case "error":
+		c.compacting = false
+	case "done":
+		c.live, c.compacting, c.running = nil, false, false
+	}
+	for ch := range c.watchers {
+		select {
+		case ch <- u:
+		default:
+			// A page that cannot keep up must not hold up the reply. It connects again.
+			delete(c.watchers, ch)
+			close(ch)
+			continue
+		}
+		if u.Type == "done" {
+			delete(c.watchers, ch)
+			close(ch)
+		}
+	}
+}
+
+func (c *chat) addLive(t provider.PartType, text string) {
+	if n := len(c.live); n > 0 && c.live[n-1].Type == t {
+		c.live[n-1].Text += text
+		return
+	}
+	c.live = append(c.live, provider.Part{Type: t, Text: text})
 }
 
 // setModel changes the model for the next prompt. The transcript stays, so the new model carries
@@ -84,7 +179,7 @@ func (c *chat) setModel(id string) error {
 	if c.model == id {
 		return nil
 	}
-	msg := modelChangeMessage(id)
+	msg := agent.LinkMessages(c.agent.Messages(), modelChangeMessage(id))[0]
 	if err := appendMessage(c.file, msg); err != nil {
 		return err
 	}
@@ -92,59 +187,56 @@ func (c *chat) setModel(id string) error {
 		return err
 	}
 	c.agent.SetModel(m.new(id))
-	c.model = id
+	c.model, c.messages = id, c.agent.Messages()
 	return nil
 }
 
-// begin claims the conversation for one run; send releases it.
-func (c *chat) begin() error {
+// begin claims the conversation for one run and returns its updates; send releases it.
+func (c *chat) begin() (chan update, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.running {
-		return errBusy
+		return nil, errBusy
 	}
 	c.running = true
-	return nil
+	return c.watchLocked(), nil
 }
 
-// send prompts the agent, saves every message as it finishes, and reports progress to emit. It
-// returns when the run ends.
-func (c *chat) send(ctx context.Context, text string, emit func(update)) {
+// send prompts the agent, saves every message as it finishes, and emits the progress. It returns
+// when the run ends.
+func (c *chat) send(ctx context.Context, text string) {
 	unsubscribe := c.agent.Subscribe(func(e agent.Event) {
 		switch e.Type {
 		case agent.EventMessageUpdate:
 			if ae := e.AssistantEvent; ae != nil {
 				switch ae.Type {
 				case "text_delta":
-					emit(update{Type: "text", Text: ae.Delta})
+					c.emit(update{Type: "text", Text: ae.Delta})
 				case "thinking_delta":
-					emit(update{Type: "thinking", Text: ae.Delta})
+					c.emit(update{Type: "thinking", Text: ae.Delta})
 				}
 			}
-		case agent.EventMessageEnd:
-			// Fires once per message added to the transcript: user, assistant and tool result.
-			if err := appendMessage(c.file, *e.Message); err != nil {
-				emit(update{Type: "error", Text: "This message was not saved: " + err.Error()})
+		case agent.EventCompactionStart:
+			c.emit(update{Type: "compacting"})
+		case agent.EventCompactionEnd:
+			if e.Compaction.Error != "" {
+				c.emit(update{Type: "error", Text: e.Compaction.Error})
 			}
-			emit(update{Type: "message", Message: e.Message})
+		case agent.EventMessageEnd:
+			// Fires once per message added to the transcript: user, assistant, tool result and
+			// compaction.
+			if err := appendMessage(c.file, *e.Message); err != nil {
+				c.emit(update{Type: "error", Text: "This message was not saved: " + err.Error()})
+			}
+			c.emit(update{Type: "message", Message: e.Message})
 		}
 	})
 	err := c.agent.Prompt(ctx, agent.UserText(text))
 	unsubscribe()
-
-	c.mu.Lock()
-	c.running = false
-	c.mu.Unlock()
 	if err != nil {
-		emit(update{Type: "error", Text: err.Error()})
+		c.emit(update{Type: "error", Text: err.Error()})
 	}
-	emit(update{Type: "done"})
-}
-
-func (c *chat) state() (model string, running bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.model, c.running
+	c.emit(update{Type: "done"})
 }
 
 // chats opens conversations on demand and keeps them open.
@@ -152,14 +244,15 @@ type chats struct {
 	ctx    context.Context // canceled on shutdown; runs use it, not the request's context
 	dir    string
 	stream agent.StreamFn
+	window int // context window in tokens; longer conversations are compacted
 	runs   sync.WaitGroup
 
 	mu   sync.Mutex
 	open map[string]*chat
 }
 
-func newChats(ctx context.Context, dir string, stream agent.StreamFn) *chats {
-	return &chats{ctx: ctx, dir: dir, stream: stream, open: map[string]*chat{}}
+func newChats(ctx context.Context, dir string, stream agent.StreamFn, window int) *chats {
+	return &chats{ctx: ctx, dir: dir, stream: stream, window: window, open: map[string]*chat{}}
 }
 
 func (s *chats) wait() { s.runs.Wait() }
@@ -178,7 +271,7 @@ func (s *chats) create(modelID string) (*chat, error) {
 	if err != nil {
 		return nil, err
 	}
-	first := modelChangeMessage(modelID)
+	first := agent.LinkMessages(nil, modelChangeMessage(modelID))[0]
 	if err := appendMessage(f, first); err != nil {
 		f.Close()
 		return nil, err
@@ -212,7 +305,7 @@ func (s *chats) get(id string) (*chat, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, m := range missingResults(msgs) {
+	for _, m := range agent.LinkMessages(msgs, missingResults(msgs)...) {
 		if err := appendMessage(f, m); err != nil {
 			f.Close()
 			return nil, err
@@ -228,7 +321,7 @@ func (s *chats) start(id string, f *os.File, msgs []agent.Message) *chat {
 	if !ok { // saved by chat-persist, or with a model that is no longer offered
 		m = models[0]
 	}
-	c := &chat{id: id, file: f, model: m.ID}
+	c := &chat{id: id, file: f, model: m.ID, window: s.window, watchers: map[chan update]struct{}{}}
 	c.agent = agent.New(agent.Options{
 		Model:        m.new(m.ID),
 		SystemPrompt: "You are chatting with the user in a web page. Keep answers short. Markdown is rendered.",
@@ -237,8 +330,10 @@ func (s *chats) start(id string, f *os.File, msgs []agent.Message) *chat {
 		Loop: agent.LoopConfig{
 			Stream:        s.stream,
 			StreamOptions: agent.StreamOptions{PromptCaching: true},
+			Compaction:    agent.Compaction{ContextWindow: s.window},
 		},
 	})
+	c.messages = c.agent.Messages()
 	s.open[id] = c
 	return c
 }

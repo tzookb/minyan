@@ -10,6 +10,7 @@ export type Part = {
 }
 
 export type Message = {
+  id?: string
   role: "user" | "assistant" | "toolResult" | "custom"
   content?: Part[]
   stopReason?: string
@@ -18,20 +19,33 @@ export type Message = {
   isError?: boolean
   customType?: string
   data?: unknown
+  timestamp?: number
+  usage?: Partial<Record<"InputTokens" | "OutputTokens" | "CacheReadTokens" | "CacheWriteTokens", number>>
 }
 
 export type Model = { id: string; name: string }
 export type ChatRow = { id: string; title: string; updated: number }
-export type Chat = { id: string; model: string; running: boolean; messages: Message[] }
+export type Chat = {
+  id: string
+  model: string
+  running: boolean
+  messages: Message[]
+  live: Part[] // what has arrived of the message being written
+  compacting: boolean
+  window: number // the context window in tokens
+}
 
 export type Update =
   | { type: "text" | "thinking" | "error"; text: string }
   | { type: "message"; message: Message }
+  | { type: "compacting" }
+  | { type: "snapshot"; chat: Chat }
   | { type: "done" }
 
-async function request(method: string, path: string, body?: unknown) {
+async function request(method: string, path: string, body?: unknown, signal?: AbortSignal) {
   const response = await fetch("/api" + path, {
     method,
+    signal,
     headers: body ? { "Content-Type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   }).catch(() => {
@@ -56,21 +70,26 @@ export const api = {
   setModel: (id: string, model: string) => json<Chat>("PUT", chatPath(id) + "/model", { model }),
   stop: (id: string) => request("POST", chatPath(id) + "/stop"),
 
-  // send resolves once the server has accepted the message. The result reads the reply: it calls
-  // onUpdate for every server-sent event and resolves when the stream ends.
-  async send(id: string, text: string) {
-    const response = await request("POST", chatPath(id) + "/messages", { text })
-    return async (onUpdate: (u: Update) => void) => {
-      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
-      let buffer = ""
-      for (;;) {
-        const { value, done } = await reader.read()
-        if (done) return
-        buffer += value
-        for (let end; (end = buffer.indexOf("\n\n")) >= 0; buffer = buffer.slice(end + 2)) {
-          onUpdate(JSON.parse(buffer.slice("data: ".length, end)) as Update)
-        }
+  // send and watch resolve once the server has accepted the request. The result reads the stream:
+  // it calls onUpdate for every server-sent event and resolves when the stream ends.
+  send: async (id: string, text: string) =>
+    reader(await request("POST", chatPath(id) + "/messages", { text })),
+  // watch starts with a snapshot of the conversation, then follows the reply in progress, if any.
+  watch: async (id: string, signal: AbortSignal) =>
+    reader(await request("GET", chatPath(id) + "/stream", undefined, signal)),
+}
+
+function reader(response: Response) {
+  return async (onUpdate: (u: Update) => void) => {
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+    let buffer = ""
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) return
+      buffer += value
+      for (let end; (end = buffer.indexOf("\n\n")) >= 0; buffer = buffer.slice(end + 2)) {
+        onUpdate(JSON.parse(buffer.slice("data: ".length, end)) as Update)
       }
     }
-  },
+  }
 }

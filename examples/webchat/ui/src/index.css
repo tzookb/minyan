@@ -51,73 +51,74 @@
     --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/* Go's own blues on cool slate. Blue is for what is alive or can be acted on, nothing else. */
 :root {
-    --background: oklch(1 0 0);
-    --foreground: oklch(0.145 0 0);
-    --card: oklch(1 0 0);
-    --card-foreground: oklch(0.145 0 0);
-    --popover: oklch(1 0 0);
-    --popover-foreground: oklch(0.145 0 0);
-    --primary: oklch(0.205 0 0);
-    --primary-foreground: oklch(0.985 0 0);
-    --secondary: oklch(0.97 0 0);
-    --secondary-foreground: oklch(0.205 0 0);
-    --muted: oklch(0.97 0 0);
-    --muted-foreground: oklch(0.556 0 0);
-    --accent: oklch(0.97 0 0);
-    --accent-foreground: oklch(0.205 0 0);
+    --background: #ffffff;
+    --foreground: #13232c;
+    --card: #ffffff;
+    --card-foreground: #13232c;
+    --popover: #ffffff;
+    --popover-foreground: #13232c;
+    --primary: #007d9c;
+    --primary-foreground: #ffffff;
+    --secondary: #eaf0f3;
+    --secondary-foreground: #13232c;
+    --muted: #eef3f5;
+    --muted-foreground: #526876;
+    --accent: #e6eef2;
+    --accent-foreground: #13232c;
     --destructive: oklch(0.577 0.245 27.325);
-    --border: oklch(0.922 0 0);
-    --input: oklch(0.922 0 0);
-    --ring: oklch(0.708 0 0);
+    --border: #d9e3e8;
+    --input: #cbd8df;
+    --ring: #007d9c;
     --chart-1: oklch(0.87 0 0);
     --chart-2: oklch(0.556 0 0);
     --chart-3: oklch(0.439 0 0);
     --chart-4: oklch(0.371 0 0);
     --chart-5: oklch(0.269 0 0);
-    --radius: 0.625rem;
-    --sidebar: oklch(0.985 0 0);
-    --sidebar-foreground: oklch(0.145 0 0);
-    --sidebar-primary: oklch(0.205 0 0);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.97 0 0);
-    --sidebar-accent-foreground: oklch(0.205 0 0);
-    --sidebar-border: oklch(0.922 0 0);
-    --sidebar-ring: oklch(0.708 0 0);
+    --radius: 0.75rem;
+    --sidebar: #edf3f6;
+    --sidebar-foreground: #13232c;
+    --sidebar-primary: #007d9c;
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #dce7ec;
+    --sidebar-accent-foreground: #13232c;
+    --sidebar-border: #d3dfe5;
+    --sidebar-ring: #007d9c;
 }
 
 .dark {
-    --background: oklch(0.145 0 0);
-    --foreground: oklch(0.985 0 0);
-    --card: oklch(0.205 0 0);
-    --card-foreground: oklch(0.985 0 0);
-    --popover: oklch(0.205 0 0);
-    --popover-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
-    --secondary: oklch(0.269 0 0);
-    --secondary-foreground: oklch(0.985 0 0);
-    --muted: oklch(0.269 0 0);
-    --muted-foreground: oklch(0.708 0 0);
-    --accent: oklch(0.269 0 0);
-    --accent-foreground: oklch(0.985 0 0);
+    --background: #12232c;
+    --foreground: #e6eff3;
+    --card: #1a2f3a;
+    --card-foreground: #e6eff3;
+    --popover: #1a2f3a;
+    --popover-foreground: #e6eff3;
+    --primary: #5dc9e2;
+    --primary-foreground: #0a1f28;
+    --secondary: #223b48;
+    --secondary-foreground: #e6eff3;
+    --muted: #1c323d;
+    --muted-foreground: #95acb9;
+    --accent: #24404d;
+    --accent-foreground: #e6eff3;
     --destructive: oklch(0.704 0.191 22.216);
-    --border: oklch(1 0 0 / 10%);
-    --input: oklch(1 0 0 / 15%);
-    --ring: oklch(0.556 0 0);
+    --border: #26404c;
+    --input: #345463;
+    --ring: #5dc9e2;
     --chart-1: oklch(0.87 0 0);
     --chart-2: oklch(0.556 0 0);
     --chart-3: oklch(0.439 0 0);
     --chart-4: oklch(0.371 0 0);
     --chart-5: oklch(0.269 0 0);
-    --sidebar: oklch(0.205 0 0);
-    --sidebar-foreground: oklch(0.985 0 0);
-    --sidebar-primary: oklch(0.488 0.243 264.376);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.269 0 0);
-    --sidebar-accent-foreground: oklch(0.985 0 0);
-    --sidebar-border: oklch(1 0 0 / 10%);
-    --sidebar-ring: oklch(0.556 0 0);
+    --sidebar: #0b181f;
+    --sidebar-foreground: #e6eff3;
+    --sidebar-primary: #5dc9e2;
+    --sidebar-primary-foreground: #0a1f28;
+    --sidebar-accent: #1a2f3a;
+    --sidebar-accent-foreground: #e6eff3;
+    --sidebar-border: #1f3641;
+    --sidebar-ring: #5dc9e2;
 }
 
 @layer base {
@@ -130,4 +131,32 @@
   html {
     @apply font-sans;
     }
+}
+
+/* Streamdown frames tables twice. One frame is enough. */
+[data-streamdown="table-wrapper"] {
+  padding: 0 !important;
+  border: 0 !important;
+  background: none !important;
+}
+
+/* The mark walks while the agent works. Each leg swings from where it meets the bar. */
+@keyframes pi-step {
+  from {
+    transform: rotate(20deg);
+  }
+  to {
+    transform: rotate(-20deg);
+  }
+}
+.pi-walking .pi-leg {
+  animation: pi-step 420ms ease-in-out infinite alternate;
+}
+.pi-walking .pi-leg:last-child {
+  animation-direction: alternate-reverse;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pi-walking .pi-leg {
+    animation: none;
+  }
 }

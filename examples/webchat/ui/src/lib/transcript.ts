@@ -16,9 +16,10 @@ export type Block =
   | { kind: "problem"; text: string }
 
 export type Item =
-  | { kind: "user"; id: string; text: string }
+  | { kind: "user"; id: string; text: string; time?: number }
   | { kind: "model"; id: string; model: string; first: boolean }
-  | { kind: "agent"; id: string; blocks: Block[] }
+  | { kind: "compaction"; id: string; running: boolean; summary?: string }
+  | { kind: "agent"; id: string; blocks: Block[]; time?: number }
 
 const textOf = (m: Message) =>
   (m.content ?? []).map((p) => (p.type === "text" ? (p.text ?? "") : "")).join("")
@@ -42,17 +43,17 @@ function toolCall(part: Part) {
 
 // toItems turns the flat transcript into what the page draws. Everything the agent does between
 // two user messages (several model calls, tools in between) becomes one item.
-export function toItems(messages: Message[], live: Part[], running: boolean): Item[] {
+export function toItems(messages: Message[], live: Part[], running: boolean, compacting: boolean): Item[] {
   const results = new Map(
     messages.filter((m) => m.role === "toolResult").map((m) => [m.toolCallId, m])
   )
   const items: Item[] = []
 
-  const agent = (id: string) => {
+  const agent = (id: string, time?: number) => {
     const last = items.at(-1)
     if (last?.kind === "agent") return last.blocks
     const blocks: Block[] = []
-    items.push({ kind: "agent", id, blocks })
+    items.push({ kind: "agent", id, blocks, time })
     return blocks
   }
 
@@ -79,16 +80,27 @@ export function toItems(messages: Message[], live: Part[], running: boolean): It
     })
   }
 
+  // A request that was too long is compacted and sent again: its error is not worth showing.
+  const retried = (i: number) => {
+    const next = messages[i + 1]
+    return (
+      next?.customType === "compaction" && (next.data as { reason?: string } | undefined)?.reason === "overflow"
+    )
+  }
+
   messages.forEach((m, i) => {
     const id = String(i)
     if (m.role === "user") {
-      items.push({ kind: "user", id, text: textOf(m) })
+      items.push({ kind: "user", id, text: textOf(m), time: m.timestamp })
     } else if (m.role === "custom" && m.customType === "model_change") {
       // Several changes in a row, with nothing written in between: keep the last.
       if (items.at(-1)?.kind === "model") items.pop()
       items.push({ kind: "model", id, model: String(m.data), first: items.length === 0 })
-    } else if (m.role === "assistant") {
-      const blocks = agent(id)
+    } else if (m.role === "custom" && m.customType === "compaction") {
+      const { summary } = (m.data ?? {}) as { summary?: string }
+      items.push({ kind: "compaction", id, running: false, summary })
+    } else if (m.role === "assistant" && !(m.stopReason === "error" && retried(i))) {
+      const blocks = agent(id, m.timestamp)
       const failed = m.stopReason === "error" || m.stopReason === "aborted"
       addParts(blocks, m.content ?? [], false, !failed)
       if (m.stopReason === "aborted") {
@@ -101,7 +113,9 @@ export function toItems(messages: Message[], live: Part[], running: boolean): It
     }
   })
 
-  if (running) {
+  if (running && compacting) {
+    items.push({ kind: "compaction", id: String(messages.length), running: true })
+  } else if (running) {
     const blocks = agent(String(messages.length))
     addParts(blocks, live, true, true)
     // Nothing visible is happening: the model has not started, or is between two steps.
@@ -116,4 +130,17 @@ export function toItems(messages: Message[], live: Part[], running: boolean): It
     }
   }
   return items
+}
+
+// contextUsed is how many tokens the conversation took at the last reply, or null when that is not
+// known: before the first reply, and between a compaction and the reply after it.
+export function contextUsed(messages: Message[]) {
+  for (const m of messages.toReversed()) {
+    if (m.customType === "compaction") return null
+    if (m.role !== "assistant") continue
+    const u = m.usage ?? {}
+    const input = (u.InputTokens ?? 0) + (u.CacheReadTokens ?? 0) + (u.CacheWriteTokens ?? 0)
+    if (input > 0) return input + (u.OutputTokens ?? 0)
+  }
+  return null
 }

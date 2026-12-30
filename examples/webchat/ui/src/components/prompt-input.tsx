@@ -16,6 +16,7 @@ import {
   InputGroupButton,
   InputGroupTextarea,
 } from "@/components/ui/input-group"
+import { ContextMeter } from "@/components/context-meter"
 import type { Model } from "@/lib/api"
 
 export function PromptInput(props: {
@@ -23,6 +24,8 @@ export function PromptInput(props: {
   model: string
   running: boolean
   changingModel: boolean
+  contextUsed: number | null
+  contextWindow: number
   onModel: (id: string) => void
   onSend: (text: string) => Promise<boolean>
   onStop: () => void
@@ -43,14 +46,14 @@ export function PromptInput(props: {
 
   return (
     <form onSubmit={submit}>
-      <InputGroup>
+      <InputGroup className="rounded-2xl [--ring:color-mix(in_oklab,var(--primary)_50%,transparent)] bg-card shadow-[0_2px_4px_-2px_rgb(8_36_48/0.12),0_12px_32px_-12px_rgb(8_36_48/0.22)] dark:bg-card">
         <InputGroupTextarea
           ref={input}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Message"
+          placeholder="Ask about a city"
           aria-label="Message"
-          className="max-h-60 min-h-14"
+          className="max-h-60 min-h-16 px-4 pt-3.5 text-base md:text-[0.9375rem]"
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
@@ -58,7 +61,14 @@ export function PromptInput(props: {
             }
           }}
         />
-        <InputGroupAddon align="block-end" className="pt-1">
+        <InputGroupAddon
+          align="block-end"
+          className="gap-1 px-2 pt-1"
+          onClick={(e) => {
+            // The whole box is the message field, except for its buttons.
+            if (!(e.target as HTMLElement).closest("button")) input.current?.focus()
+          }}
+        >
           <DropdownMenu>
             <DropdownMenuTrigger
               // Not disabled while a reply runs: a disabled control greys out the whole input.
@@ -82,12 +92,16 @@ export function PromptInput(props: {
               </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>
+          <span className="ml-auto" />
+          {props.contextUsed !== null && props.contextWindow > 0 && (
+            <ContextMeter used={props.contextUsed} size={props.contextWindow} />
+          )}
           {props.running ? (
             <InputGroupButton
               type="button"
               variant="default"
               size="icon-sm"
-              className="ml-auto"
+              className="rounded-xl"
               aria-label="Stop"
               onClick={props.onStop}
             >
@@ -98,7 +112,7 @@ export function PromptInput(props: {
               type="submit"
               variant="default"
               size="icon-sm"
-              className="ml-auto aria-disabled:opacity-50"
+              className="rounded-xl transition-opacity aria-disabled:opacity-40"
               aria-label="Send"
               aria-disabled={!canSend}
             >
