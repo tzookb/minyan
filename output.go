@@ -29,8 +29,9 @@ import (
 // against it. Make a field optional when the prompt may not say: for a required one the model can
 // make something up.
 //
-// The error is an *OutputError when the reply is not a T, which happens when the model declines, runs
-// out of tokens or, rarely, breaks the schema. Any other error is one that Prompt returns.
+// The error is an *OutputError when the reply is not a T, which happens when the model declines in
+// words, runs out of tokens or, rarely, breaks the schema. Any other error is one that Prompt returns,
+// such as ErrContentFilter when the vendor blocked the reply.
 //
 // It panics when SchemaFor does, and when T has a map, an any or a json.RawMessage in it: vendors
 // can't promise their shape, and Claude would leave a map empty. Use a slice of structs.

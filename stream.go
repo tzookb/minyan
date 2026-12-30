@@ -82,12 +82,13 @@ func GoaiStream(ctx context.Context, model Model, req StreamRequest, onEvent fun
 	if err := checkAttachments(model, req.Messages); err != nil {
 		return finishWithError(ctx, msg, err, onEvent)
 	}
+	called := model // model itself still says which vendor it is
 	if len(req.OutputSchema) > 0 {
 		m, err := withOutput(model, req.OutputSchema, len(req.Tools) > 0)
 		if err != nil {
 			return finishWithError(ctx, msg, err, onEvent)
 		}
-		model = m
+		called = m
 	}
 	messages := req.Messages
 	if req.Options.PromptCaching {
@@ -150,7 +151,7 @@ func GoaiStream(ctx context.Context, model Model, req StreamRequest, onEvent fun
 		opts = append(opts, goai.WithProviderOptions(po))
 	}
 
-	ts, err := goai.StreamText(ctx, model, opts...)
+	ts, err := goai.StreamText(ctx, called, opts...)
 	if err != nil {
 		return finishWithError(ctx, msg, err, onEvent)
 	}

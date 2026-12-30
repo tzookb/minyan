@@ -94,8 +94,9 @@ fmt.Println(trip.City, trip.Days)
 - **The run** is a normal one: the agent can use its tools first, attachments work, and the reply joins
   the transcript, as JSON.
 - **The check.** The vendor gets the schema and the reply is checked against it. A reply that doesn't
-  fit, because the model declined, ran out of tokens or broke the schema, is an `*minyan.OutputError`
-  with that reply in `Reply`. Nothing is retried for you.
+  fit, because the model declined in words, ran out of tokens or broke the schema, is an
+  `*minyan.OutputError` with that reply in `Reply`. A reply that the vendor blocked is an
+  `ErrContentFilter`, as with `Prompt`. Nothing is retried for you.
 - **Optional fields.** Make a field optional when the prompt may not say what goes in it. For a
   required one the model can make something up.
 - **Types.** The answer is a struct; put a list in a field. Maps, `any` and `json.RawMessage` panic,

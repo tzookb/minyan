@@ -131,6 +131,24 @@ func TestDefaultThinking(t *testing.T) {
 	}
 }
 
+// PromptAs wraps the model, which must not hide the vendor.
+func TestThinkingWithOutput(t *testing.T) {
+	r := &refusal{status: 400}
+	c := &http.Client{Transport: r}
+	type answer struct {
+		OK bool `json:"ok"`
+	}
+	for want, m := range map[string]Model{
+		`"effort":"high"`:           anthropic.Chat("claude-opus-5-6", anthropic.WithAPIKey("x"), anthropic.WithHTTPClient(c)),
+		`"reasoning_effort":"high"`: openrouter.Chat("z-ai/glm-5.4", openrouter.WithAPIKey("x"), openrouter.WithHTTPClient(c)),
+	} {
+		_, _ = PromptAs[answer](context.Background(), New(Options{Model: m, ThinkingLevel: ThinkingHigh}), "hi")
+		if b, _ := json.Marshal(r.body); !strings.Contains(string(b), want) || !strings.Contains(string(b), `"json_schema"`) {
+			t.Errorf("request %s lacks %s or the schema", b, want)
+		}
+	}
+}
+
 func TestAPIErrors(t *testing.T) {
 	r := &refusal{status: 401}
 	a := New(Options{Model: anthropic.Chat("claude-opus-5-6", anthropic.WithAPIKey("x"), anthropic.WithHTTPClient(&http.Client{Transport: r}))})

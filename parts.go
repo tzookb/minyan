@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"path"
 	"reflect"
 	"strings"
 
@@ -105,11 +106,14 @@ func checkAttachments(model Model, msgs []provider.Message) error {
 
 // vendorOf returns the name of the goai provider package that model comes from, or "" for a model
 // from elsewhere. Claude is "anthropic" on every cloud, except through Bedrock's Converse API.
+// OpenRouter, Groq and many more share "openaicompat".
 func vendorOf(model Model) string {
 	t := reflect.TypeOf(model)
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	_, vendor, _ := strings.Cut(t.PkgPath(), "/goai/provider/")
-	return vendor
+	if _, pkg, ok := strings.Cut(t.PkgPath(), "/goai/"); ok {
+		return path.Base(pkg)
+	}
+	return ""
 }
