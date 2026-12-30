@@ -40,8 +40,8 @@ func PromptAs[T any](ctx context.Context, a *Agent, text string, attachments ...
 	schema := SchemaFor[T]()
 	reply, err := a.exclusive(ctx, func(runCtx context.Context, c *Context, cfg LoopConfig, emit EventSink) error {
 		cfg.outputSchema = schema
-		RunLoop(runCtx, []Message{User(text, attachments...)}, c, cfg, emit)
-		return nil
+		_, err := runPrompts(runCtx, []Message{User(text, attachments...)}, c, cfg, emit)
+		return err
 	})
 	if err != nil {
 		return out, err

@@ -100,6 +100,14 @@ func TestPromptAsFailedRun(t *testing.T) {
 	}
 }
 
+func TestPromptAsMaxTurns(t *testing.T) {
+	s := &scripted{replies: []Message{{Content: Parts{toolCall("1", "echo", `{"text":"hi"}`)}, StopReason: StopToolUse}}}
+	a := New(Options{Model: &chunkModel{}, Tools: []Tool{echoTool}, Loop: LoopConfig{Stream: s.fn, MaxTurns: 1}})
+	if _, err := PromptAs[trip](context.Background(), a, "Plan a trip"); !errors.Is(err, ErrMaxTurns) {
+		t.Fatalf("err = %v, want ErrMaxTurns", err)
+	}
+}
+
 func TestPromptAsPanics(t *testing.T) {
 	a := New(Options{Model: &chunkModel{}})
 	ctx := context.Background()
