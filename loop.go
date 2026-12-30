@@ -15,7 +15,15 @@ import (
 // RunLoop starts a run with new prompt messages. The prompts are appended
 // to the context and announced with message events. It returns the messages added by the run.
 // ctx cancellation aborts the run; the aborted turn is still recorded.
+//
+// It has no error to report LoopConfig.MaxTurns with: a run cut short by it ends without a final reply.
 func RunLoop(ctx context.Context, prompts []Message, c *Context, cfg LoopConfig, emit EventSink) []Message {
+	newMessages, _ := runPrompts(ctx, prompts, c, cfg, emit)
+	return newMessages
+}
+
+// runPrompts is RunLoop with the error that Agent returns: ErrMaxTurns or nil.
+func runPrompts(ctx context.Context, prompts []Message, c *Context, cfg LoopConfig, emit EventSink) ([]Message, error) {
 	emit = serialize(emit)
 	c.Messages = identify(c.Messages)
 	prompts = LinkMessages(c.Messages, prompts...)
@@ -29,12 +37,13 @@ func RunLoop(ctx context.Context, prompts []Message, c *Context, cfg LoopConfig,
 		emit(Event{Type: EventMessageStart, Message: &m})
 		emit(Event{Type: EventMessageEnd, Message: &m})
 	}
-	runLoop(ctx, c, &newMessages, cfg, emit)
-	return newMessages
+	err := runLoop(ctx, c, &newMessages, cfg, emit)
+	return newMessages, err
 }
 
 // RunLoopContinue continues from the current context without a new message.
 // The last message must not be an assistant message, unless its tool calls were never answered.
+// With ErrMaxTurns it also returns the messages added so far.
 func RunLoopContinue(ctx context.Context, c *Context, cfg LoopConfig, emit EventSink) ([]Message, error) {
 	if len(c.Messages) == 0 {
 		return nil, errors.New("cannot continue: no messages in context")
@@ -47,8 +56,8 @@ func RunLoopContinue(ctx context.Context, c *Context, cfg LoopConfig, emit Event
 	var newMessages []Message
 	emit(Event{Type: EventAgentStart})
 	emit(Event{Type: EventTurnStart})
-	runLoop(ctx, c, &newMessages, cfg, emit)
-	return newMessages, nil
+	err := runLoop(ctx, c, &newMessages, cfg, emit)
+	return newMessages, err
 }
 
 // endsWithReply reports whether the last message, not counting compactions, is the assistant's. One
@@ -130,7 +139,8 @@ func (cfg LoopConfig) withDefaults() LoopConfig {
 	return cfg
 }
 
-func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopConfig, emit EventSink) {
+// runLoop returns ErrMaxTurns when cfg.MaxTurns cut the run short, else nil.
+func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopConfig, emit EventSink) error {
 	cfg = cfg.withDefaults()
 	// Once the run is aborted, queued messages stay queued: nothing would answer them here.
 	poll := func(hooks []GetMessagesHook) []Message {
@@ -144,6 +154,7 @@ func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopCo
 	var lastTurn *TurnContext
 	explicitContinuation := false
 	recovered := false // the last request was too long and is being retried
+	turns := 0         // replies so far; a request that was too long is not one
 	// The user may have typed while the run was starting.
 	pending := steering()
 
@@ -208,10 +219,11 @@ func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopCo
 					}
 				}
 				emit(Event{Type: EventAgentEnd, Messages: *newMessages})
-				return
+				return nil
 			}
 
 			recovered = false
+			turns++
 			calls := msg.ToolCalls()
 			var results []Message
 			hasMoreToolCalls = false
@@ -234,9 +246,18 @@ func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopCo
 
 			if decision == TurnEnd {
 				emit(Event{Type: EventAgentEnd, Messages: *newMessages})
-				return
+				return nil
 			}
 			explicitContinuation = decision == TurnContinue
+			// Stop before polling, so that queued messages stay queued. An aborted run goes on to
+			// record its aborted turn, as it does without a limit.
+			if cfg.MaxTurns > 0 && turns >= cfg.MaxTurns && ctx.Err() == nil {
+				emit(Event{Type: EventAgentEnd, Messages: *newMessages})
+				if hasMoreToolCalls || explicitContinuation {
+					return ErrMaxTurns
+				}
+				return nil
+			}
 			pending = steering()
 			if hasMoreToolCalls || len(pending) > 0 {
 				explicitContinuation = false
@@ -256,6 +277,7 @@ func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopCo
 		break
 	}
 	emit(Event{Type: EventAgentEnd, Messages: *newMessages})
+	return nil
 }
 
 func pollMessages(hooks []GetMessagesHook) []Message {
