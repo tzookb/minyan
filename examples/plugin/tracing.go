@@ -71,7 +71,7 @@ func Tracing(log *slog.Logger) minyan.Plugin {
 			start := time.Now()
 			var first time.Duration
 			reply := next(ctx, m, req, func(e minyan.StreamEvent) {
-				if first == 0 && e.Type != "start" && e.Type != "done" && e.Type != "error" {
+				if first == 0 && e.Type != minyan.StreamStart && e.Type != minyan.StreamDone && e.Type != minyan.StreamError {
 					first = time.Since(start)
 				}
 				on(e)

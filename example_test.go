@@ -69,6 +69,21 @@ func ExampleAgent_Subscribe() {
 	// Sunny in Lisbon
 }
 
+func ExampleAgent_Stream() {
+	weather := minyan.NewTool("get_weather", "Current weather for a city",
+		func(_ context.Context, a WeatherArgs) (string, error) { return "Sunny in " + a.City, nil })
+	a := minyan.New(minyan.Options{Model: anthropic.Chat("claude-opus-5-5"), Tools: []minyan.Tool{weather}, Loop: minyan.LoopConfig{Stream: script}})
+
+	for e, err := range a.Stream(context.Background(), "Do I need an umbrella in Lisbon?") {
+		if err != nil {
+			fmt.Println(err)
+			return
+		}
+		fmt.Print(e.TextDelta())
+	}
+	// Output: Sunny in Lisbon
+}
+
 func ExampleBlock() {
 	noDeletes := func(_ context.Context, c minyan.ToolCallContext) *minyan.BeforeToolCallResult {
 		if strings.HasPrefix(c.ToolCall.Name, "delete_") {

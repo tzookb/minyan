@@ -132,7 +132,14 @@ func (cfg LoopConfig) withDefaults() LoopConfig {
 
 func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopConfig, emit EventSink) {
 	cfg = cfg.withDefaults()
-	steering := func() []Message { return pollMessages(cfg.GetSteeringMessages) }
+	// Once the run is aborted, queued messages stay queued: nothing would answer them here.
+	poll := func(hooks []GetMessagesHook) []Message {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return pollMessages(hooks)
+	}
+	steering := func() []Message { return poll(cfg.GetSteeringMessages) }
 
 	var lastTurn *TurnContext
 	explicitContinuation := false
@@ -237,7 +244,7 @@ func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopCo
 		}
 
 		// The agent would stop here. Follow-ups restart the inner loop.
-		if f := pollMessages(cfg.GetFollowUpMessages); len(f) > 0 {
+		if f := poll(cfg.GetFollowUpMessages); len(f) > 0 {
 			explicitContinuation = false
 			pending = f
 			continue
@@ -334,10 +341,10 @@ func streamAssistant(ctx context.Context, c *Context, cfg LoopConfig, emit Event
 	started := false
 	final := cfg.Stream(ctx, cfg.Model, req, func(ev StreamEvent) {
 		switch ev.Type {
-		case "start":
+		case StreamStart:
 			started = true
 			emit(Event{Type: EventMessageStart, Message: ev.Partial})
-		case "done", "error":
+		case StreamDone, StreamError:
 			// Final message is emitted below.
 		default:
 			if started {

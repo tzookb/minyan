@@ -171,7 +171,9 @@ func main() {
 		case minyan.EventMessageEnd:
 			// Saving is this one event: it fires once for every message the agent adds to its
 			// transcript (user, assistant, tool result, compaction), in transcript order. Appending each
-			// one as it lands means a crash or Ctrl-C loses nothing that was already finished.
+			// one as it lands means a crash or Ctrl-C loses nothing that was already finished. A reply
+			// stopped by Ctrl-C or an error is saved too, as far as it got, with its StopReason. To
+			// decide which of those to keep, and to survive a crash mid-reply: examples/partial-reply.
 			line, err := json.Marshal(e.Message)
 			if err == nil {
 				_, err = file.Write(append(line, '\n'))

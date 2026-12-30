@@ -12,12 +12,24 @@ import (
 
 // StreamEvent is one incremental event of a streaming assistant message.
 type StreamEvent struct {
-	Type       string   `json:"type"` // start, text_delta, thinking_delta, toolcall_start, toolcall_delta, toolcall_end, done, error
+	Type       string   `json:"type"` // one of the Stream* constants
 	Delta      string   `json:"delta,omitempty"`
 	ToolCallID string   `json:"toolCallId,omitempty"`
 	ToolName   string   `json:"toolName,omitempty"`
 	Partial    *Message `json:"-"`
 }
+
+// The values of StreamEvent.Type.
+const (
+	StreamStart         = "start"
+	StreamTextDelta     = "text_delta"
+	StreamThinkingDelta = "thinking_delta"
+	StreamToolCallStart = "toolcall_start"
+	StreamToolCallDelta = "toolcall_delta" // Delta is a piece of the arguments' JSON
+	StreamToolCallEnd   = "toolcall_end"
+	StreamDone          = "done"
+	StreamError         = "error"
+)
 
 // StreamOptions are passed through to the stream function.
 type StreamOptions struct {
@@ -59,7 +71,7 @@ type StreamFn func(ctx context.Context, model Model, req StreamRequest, onEvent 
 // definitions only, so the agent loop (not goai) owns tool execution.
 func GoaiStream(ctx context.Context, model Model, req StreamRequest, onEvent func(StreamEvent)) Message {
 	msg := Message{Role: RoleAssistant, Model: model.ModelID(), Timestamp: now()}
-	onEvent(StreamEvent{Type: "start", Partial: clonePtr(msg)})
+	onEvent(StreamEvent{Type: StreamStart, Partial: clonePtr(msg)})
 
 	if err := checkAttachments(model, req.Messages); err != nil {
 		return finishWithError(ctx, msg, err, onEvent)
@@ -125,16 +137,16 @@ func GoaiStream(ctx context.Context, model Model, req StreamRequest, onEvent fun
 		switch chunk.Type {
 		case provider.ChunkText:
 			appendText(&msg, provider.PartText, chunk.Text)
-			onEvent(StreamEvent{Type: "text_delta", Delta: chunk.Text, Partial: clonePtr(msg)})
+			onEvent(StreamEvent{Type: StreamTextDelta, Delta: chunk.Text, Partial: clonePtr(msg)})
 		case provider.ChunkReasoning:
 			appendText(&msg, provider.PartReasoning, chunk.Text)
-			onEvent(StreamEvent{Type: "thinking_delta", Delta: chunk.Text, Partial: clonePtr(msg)})
+			onEvent(StreamEvent{Type: StreamThinkingDelta, Delta: chunk.Text, Partial: clonePtr(msg)})
 		case provider.ChunkToolCallStreamStart:
 			if findToolPart(&msg, chunk.ToolCallID) == nil {
 				msg.Content = append(msg.Content, Part{Type: provider.PartToolCall, ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName})
 			}
 			argBuf[chunk.ToolCallID] = &strings.Builder{}
-			onEvent(StreamEvent{Type: "toolcall_start", ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName, Partial: clonePtr(msg)})
+			onEvent(StreamEvent{Type: StreamToolCallStart, ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName, Partial: clonePtr(msg)})
 		case provider.ChunkToolCallDelta:
 			b := argBuf[chunk.ToolCallID]
 			if b == nil {
@@ -142,7 +154,7 @@ func GoaiStream(ctx context.Context, model Model, req StreamRequest, onEvent fun
 				argBuf[chunk.ToolCallID] = b
 			}
 			b.WriteString(chunk.ToolInput)
-			onEvent(StreamEvent{Type: "toolcall_delta", ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName, Delta: chunk.ToolInput, Partial: clonePtr(msg)})
+			onEvent(StreamEvent{Type: StreamToolCallDelta, ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName, Delta: chunk.ToolInput, Partial: clonePtr(msg)})
 		case provider.ChunkToolCall:
 			p := findToolPart(&msg, chunk.ToolCallID)
 			if p == nil {
@@ -150,7 +162,7 @@ func GoaiStream(ctx context.Context, model Model, req StreamRequest, onEvent fun
 				p = &msg.Content[len(msg.Content)-1]
 			}
 			p.ToolInput = []byte(chunk.ToolInput)
-			onEvent(StreamEvent{Type: "toolcall_end", ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName, Partial: clonePtr(msg)})
+			onEvent(StreamEvent{Type: StreamToolCallEnd, ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName, Partial: clonePtr(msg)})
 		}
 	}
 
@@ -180,7 +192,7 @@ func GoaiStream(ctx context.Context, model Model, req StreamRequest, onEvent fun
 	if msg.StopReason == "" {
 		msg.StopReason = StopStop
 	}
-	onEvent(StreamEvent{Type: "done", Partial: clonePtr(msg)})
+	onEvent(StreamEvent{Type: StreamDone, Partial: clonePtr(msg)})
 	return msg
 }
 
@@ -192,7 +204,7 @@ func finishWithError(ctx context.Context, msg Message, err error, onEvent func(S
 		msg.StopReason = StopError
 		msg.ErrorMessage = err.Error()
 	}
-	onEvent(StreamEvent{Type: "error", Partial: clonePtr(msg)})
+	onEvent(StreamEvent{Type: StreamError, Partial: clonePtr(msg)})
 	return msg
 }
 

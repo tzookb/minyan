@@ -88,22 +88,21 @@ func newServer(stream minyan.StreamFn) http.Handler {
 		}
 
 		a := newAgent(stream)
-		// The agent delivers one event at a time, all before Prompt returns, so writing from here
-		// is safe. An minyan.Event is JSON too, but each update repeats the message so far.
-		a.Subscribe(func(e minyan.Event) {
+		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
+		defer cancel()
+		// A minyan.Event is JSON too, but each update repeats the message so far.
+		for e, err := range a.Stream(ctx, question) {
+			if err != nil {
+				log.Print(err)
+				send("error", "the model did not answer")
+				return
+			}
 			if text := e.TextDelta(); text != "" {
 				send("text", text)
 			}
 			if e.Type == minyan.EventToolStart {
 				send("tool", e.ToolName)
 			}
-		})
-		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
-		defer cancel()
-		if _, err := a.Prompt(ctx, question); err != nil {
-			log.Print(err)
-			send("error", "the model did not answer")
-			return
 		}
 		send("done", true)
 	})

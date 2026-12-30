@@ -362,10 +362,10 @@ type Event struct {
 
 // TextDelta is the piece of the reply that just arrived, or "" for any other event. Printing it on
 // every event prints the reply as it is written.
-func (e Event) TextDelta() string { return e.delta("text_delta") }
+func (e Event) TextDelta() string { return e.delta(StreamTextDelta) }
 
 // ThinkingDelta is the piece of the model's reasoning that just arrived, or "" for any other event.
-func (e Event) ThinkingDelta() string { return e.delta("thinking_delta") }
+func (e Event) ThinkingDelta() string { return e.delta(StreamThinkingDelta) }
 
 func (e Event) delta(kind string) string {
 	if e.AssistantEvent == nil || e.AssistantEvent.Type != kind {

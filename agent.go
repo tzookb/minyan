@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"iter"
 	"slices"
 	"sync"
 )
@@ -120,8 +121,11 @@ func New(o Options) *Agent {
 	return a
 }
 
-// Subscribe registers a listener and returns an unsubscribe func. Listeners run synchronously
-// on the loop goroutine; keep them fast.
+// Subscribe registers a listener for every run and returns an unsubscribe func. To read the events
+// of a single run, use Stream.
+//
+// Listeners get one event at a time, though not always on the same goroutine: a tool's events may
+// come from the tool's. The run waits for them, so a slow listener slows down the reply.
 func (a *Agent) Subscribe(fn func(Event)) func() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -140,14 +144,20 @@ func (a *Agent) Subscribe(fn func(Event)) func() {
 	}
 }
 
-// Steer queues a user message injected after the current assistant turn's tool calls finish.
+// Steer queues a user message for the next model call: after the reply being written and its tool
+// calls, which it doesn't interrupt. If that reply would have been the last, the run goes on.
+//
+// The message joins the transcript, with a message_end event, when the run takes it. One that comes
+// too late, or whose run is aborted, stays queued for the next Prompt or Continue; see
+// HasQueuedMessages.
 func (a *Agent) Steer(text string, attachments ...Part) {
 	a.mu.Lock()
 	a.steering.items = append(a.steering.items, User(text, attachments...))
 	a.mu.Unlock()
 }
 
-// FollowUp queues a user message processed once the agent would otherwise stop.
+// FollowUp queues a user message for when the agent would otherwise stop. Like Steer, it stays
+// queued if no run takes it.
 func (a *Agent) FollowUp(text string, attachments ...Part) {
 	a.mu.Lock()
 	a.followUp.items = append(a.followUp.items, User(text, attachments...))
@@ -161,7 +171,8 @@ func (a *Agent) ClearQueues() {
 	a.mu.Unlock()
 }
 
-// HasQueuedMessages reports whether steering or follow-up messages are waiting.
+// HasQueuedMessages reports whether steering or follow-up messages are waiting. Check it after a
+// run: a message can arrive just as the run ends. Continue then answers it.
 func (a *Agent) HasQueuedMessages() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -285,6 +296,56 @@ func (a *Agent) Send(ctx context.Context, msgs ...Message) (Message, error) {
 		RunLoop(runCtx, msgs, c, cfg, emit)
 		return nil
 	})
+}
+
+// Stream is Prompt as an iterator over the events of the run, for use with range:
+//
+//	for e, err := range a.Stream(ctx, "Umbrella today?") {
+//		if err != nil {
+//			return err
+//		}
+//		fmt.Print(e.TextDelta())
+//	}
+//
+// The run starts when the loop does; ranging again sends the prompt again. An error is the one
+// Prompt would return, and comes last, with an empty Event. The run waits for the loop body, which
+// can call Steer, FollowUp and Abort. Leaving the loop early aborts the run and waits for it to end,
+// so the agent is ready for the next prompt after the loop either way.
+func (a *Agent) Stream(ctx context.Context, text string, attachments ...Part) iter.Seq2[Event, error] {
+	return func(yield func(Event, error) bool) {
+		ctx, cancel := context.WithCancel(ctx)
+		// Tools emit from their own goroutines, but yield must run on the caller's.
+		events := make(chan Event)
+		var err error
+		var panicked any
+		go func() {
+			defer close(events)
+			defer func() { panicked = recover() }()
+			_, err = a.exclusive(ctx, func(runCtx context.Context, c *Context, cfg LoopConfig, emit EventSink) error {
+				RunLoop(runCtx, []Message{User(text, attachments...)}, c, cfg, func(e Event) {
+					emit(e)
+					events <- e
+				})
+				return nil
+			})
+		}()
+		defer func() {
+			cancel()
+			for range events { // unblocks the run when the loop was left early
+			}
+			if panicked != nil {
+				panic(panicked) // a hook's panic belongs to the caller, as with Prompt
+			}
+		}()
+		for e := range events {
+			if !yield(e, nil) {
+				return
+			}
+		}
+		if err != nil {
+			yield(Event{}, err)
+		}
+	}
 }
 
 // Continue resumes from the current transcript (after an error, or to drain queued messages). It

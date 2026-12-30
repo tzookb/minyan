@@ -100,7 +100,7 @@ Each capability is a field you set or a function you call.
 | Reasoning | `minyan.Options{ThinkingLevel: minyan.ThinkingHigh}` |
 | Hooks | `minyan.Options{Loop: minyan.LoopConfig{...}}` (see below) |
 | Tools and hooks that belong together | `minyan.Options{Plugins: []minyan.Plugin{...}}` (see [below](#plugins)) |
-| Live output | `a.Subscribe(func(e minyan.Event) { fmt.Print(e.TextDelta()) })` |
+| Live output | `for e, err := range a.Stream(ctx, question) { fmt.Print(e.TextDelta()) }`, or `a.Subscribe` |
 
 ### Tools
 
@@ -302,7 +302,20 @@ minyan.New(minyan.Options{Model: model, Plugins: []minyan.Plugin{Billing(db), To
 
 ### Events
 
-`Subscribe` receives every event of a run: `agent_start/end`, `turn_start/end`,
+`Stream` is `Prompt` as an iterator over the events of that run:
+
+```go
+for e, err := range a.Stream(ctx, "Do I need an umbrella?") {
+    if err != nil {
+        return err // what Prompt would return; always the last item
+    }
+    fmt.Print(e.TextDelta()) // the reply as it is written
+}
+```
+
+Leaving the loop early aborts the run. After the loop the agent is ready for the next prompt.
+
+`Subscribe` calls a function for the events of every run, which suits logging and long-lived UIs. The events are `agent_start/end`, `turn_start/end`,
 `message_start/update/end`, `tool_execution_start/update/end` and `compaction_start/end`.
 
 ```go
@@ -316,18 +329,39 @@ a.Subscribe(func(e minyan.Event) {
 
 `TextDelta` and `ThinkingDelta` return the piece that just arrived, and `""` for every other event. Every `Message` has a `Role`
 (`user`, `assistant`, `toolResult` or `custom`), so you can tell user input, model output and
-tool output apart. Subscribers run on the loop goroutine without the agent's lock held, so they
-can call `Steer`, `FollowUp` or `Abort`.
+tool output apart. Subscribers and the body of a `Stream` loop get one event at a time and can
+call `Steer`, `FollowUp` or `Abort`. The run waits for them, so keep them fast.
+
+For the arguments of a tool call as the model writes them, look for `message_update` events whose
+`AssistantEvent.Type` is `minyan.StreamToolCallDelta`.
 
 ### Steering and follow-ups
 
 While a run is in flight:
 
-- `a.Steer("in Celsius, please")` adds a message after the current tool calls finish, before the next model call.
+- `a.Steer("in Celsius, please")` adds a message after the current reply and its tool calls, before the next model call.
 - `a.FollowUp("and tomorrow?")` adds a message after the run would otherwise end.
 - `a.Abort()` cancels the run. The aborted turn is still recorded.
 
-`Steer` and `FollowUp` take attachments like `Prompt` does.
+`Steer` and `FollowUp` take attachments like `Prompt` does. If the reply being written would have been
+the last, the run goes on to answer them. By default the run takes one queued message at a
+time; set `SteeringMode` or `FollowUpMode` to `minyan.QueueAll` to take all waiting ones at once.
+
+A queued message joins the transcript, with a `message_end` event, when the run takes it. One that
+arrives just as the run ends, or whose run is aborted, stays queued. Check after each run:
+
+```go
+_, err := a.Prompt(ctx, question)
+for a.HasQueuedMessages() {
+    _, err = a.Continue(ctx)
+}
+```
+
+Call `a.ClearQueues()` before `a.Abort()` to drop them instead. To replace the reply rather than wait for it,
+call `a.Abort()` and then `a.Steer(...)`, and let this loop answer.
+
+A chat that takes messages at any time also needs a lock around "is a run active? steer, else start
+one". [`examples/steer`](examples/steer) shows all of this in a terminal.
 
 ### Errors
 
@@ -346,6 +380,19 @@ case errors.As(err, &failed):                  // the model call failed: failed.
 `reply` then holds what had arrived. The failed turn is also in the transcript, as an assistant message with `StopReason` set to `error`
 or `aborted`, and the next `Prompt` carries on from there. A tool that fails doesn't end the run:
 the model gets the error.
+
+### Partial replies
+
+A reply that was stopped, by leaving a `Stream` loop, `a.Abort()`, a canceled `ctx` or a failed
+model call, stays in `a.Messages()` as far as it got, with `StopReason` set to `aborted` or `error`.
+You decide whether to save it. When the conversation goes on, the model sees only its text:
+unfinished tool calls and reasoning are left out.
+
+If the user leaving is what canceled `ctx`, save with another one, such as `context.WithoutCancel(ctx)`.
+
+The transcript is in memory, so a crash loses the reply being written. To keep it, save a draft
+now and then: `Message` on each `message_update` event is the whole reply so far.
+[`examples/partial-reply`](examples/partial-reply) does both.
 
 ### Saving a conversation and prompt caching
 
@@ -520,7 +567,7 @@ the server's own usage text, in case you want it in the system prompt. See
 
 ## Building your own app
 
-The library has no UI, server or storage. Your app calls `Prompt`, listens with `Subscribe`, and
+The library has no UI, server or storage. Your app calls `Prompt` or `Stream`, listens with `Subscribe`, and
 saves `a.Messages()` where it likes. Two examples show both ends:
 
 - [`examples/http-api`](examples/http-api): a backend in one file, with a JSON endpoint and a
@@ -548,6 +595,8 @@ ANTHROPIC_API_KEY=... go run ./examples/plugin   # four plugins on one agent: to
 ANTHROPIC_API_KEY=... go run ./examples/mcp   # tools of an MCP server
 ANTHROPIC_API_KEY=... go run ./examples/chat   # interactive: type, read the reply, type again
 ANTHROPIC_API_KEY=... go run ./examples/chat-persist -resume last   # the same, saved to disk and resumable
+ANTHROPIC_API_KEY=... go run ./examples/steer   # type while it replies: steer, queue or interrupt
+ANTHROPIC_API_KEY=... go run ./examples/partial-reply "Tell me a long story"   # keep replies that were stopped, even by a crash
 ANTHROPIC_API_KEY=... go run ./examples/http-api   # a backend service: JSON and streaming endpoints
 ANTHROPIC_API_KEY=... go run ./examples/webchat   # in the browser: saved chats, attach files, change model mid-conversation
 ```

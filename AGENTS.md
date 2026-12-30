@@ -16,6 +16,7 @@ a := minyan.New(minyan.Options{Model: model, SystemPrompt: "...", Tools: []minya
 a.Subscribe(func(e minyan.Event) { fmt.Print(e.TextDelta()) })  // stream the reply
 
 reply, err := a.Prompt(ctx, "Umbrella today?")                  // blocks until the run ends
+for e, err := range a.Stream(ctx, "Umbrella today?") { ... }    // Prompt, as an iterator over its events
 reply, err = a.Prompt(ctx, "What is this?", minyan.Image("image/png", png))
 reply, err = a.Send(ctx, msgs...)                               // messages you built yourself
 a.Steer("Celsius, please"); a.FollowUp("And tomorrow?")         // while a run is in flight
@@ -29,7 +30,7 @@ failure by returning an error.
 
 | File | Holds |
 |---|---|
-| `agent.go` | `Agent`: transcript, queues, `Prompt`, `Send`, `Continue` |
+| `agent.go` | `Agent`: transcript, queues, `Prompt`, `Stream`, `Send`, `Continue` |
 | `loop.go` | `RunLoop`: turns, tool execution, hooks |
 | `types.go` | `Message`, `Tool`, `Event`, `LoopConfig` and the hook types |
 | `newtool.go`, `schema.go` | `NewTool` and JSON Schema from structs; argument validation |
