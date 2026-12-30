@@ -19,6 +19,7 @@ reply, err := a.Prompt(ctx, "Umbrella today?")                  // blocks until 
 for e, err := range a.Stream(ctx, "Umbrella today?") { ... }    // Prompt, as an iterator over its events
 reply, err = a.Prompt(ctx, "What is this?", minyan.Image("image/png", png))
 reply, err = a.Send(ctx, msgs...)                               // messages you built yourself
+trip, err := minyan.PromptAs[Trip](ctx, a, "Plan a weekend")     // the answer as a Go struct
 a.Steer("Celsius, please"); a.FollowUp("And tomorrow?")         // while a run is in flight
 minyan.LoopConfig{MaxTurns: 20}                                 // Options.Loop; past it, Prompt returns ErrMaxTurns
 a.Messages()                                                    // the transcript; saves as JSON
@@ -35,7 +36,9 @@ failure by returning an error.
 | `loop.go` | `RunLoop`: turns, tool execution, hooks |
 | `types.go` | `Message`, `Tool`, `Event`, `LoopConfig` and the hook types |
 | `newtool.go`, `schema.go` | `NewTool` and JSON Schema from structs; argument validation |
+| `output.go` | `PromptAs`: answers as Go structs |
 | `parts.go` | `Text`, `Image`, `File` and their JSON form |
+| `thinking.go` | what a `ThinkingLevel` stands for at each vendor |
 | `stream.go`, `caching.go`, `servercalls.go` | the model call through goai, prompt caching, the vendor's own tool calls |
 | `deferred.go` | tools the model searches for |
 | `compaction.go` | summaries of long conversations; `LoadRecent` |

@@ -87,8 +87,9 @@ for e, err := range a.Stream(ctx, "And tomorrow?") {
 | Many tools, without filling the context | `Deferred: true` on a tool | [Deferred tools](docs/tools.md#deferred-tools) |
 | Tools of an MCP server | `mcp.Connect(...)` and `conn.Tools(ctx)` | [MCP](docs/tools.md#mcp-tools-of-mcp-servers) |
 | File and shell tools | `coding.Core(dir)` | [Coding tools](docs/tools.md#toolscoding-file-and-shell-tools) |
+| The answer as a Go struct | `minyan.PromptAs[Trip](ctx, a, "...")` | [Answers as Go structs](docs/models.md#answers-as-go-structs) |
 | Images and files | `a.Prompt(ctx, "What's this?", minyan.Image("image/png", png))` | [Attachments](docs/models.md#images-and-files) |
-| Reasoning | `ThinkingLevel`, and what it means for your model | [Reasoning](docs/models.md#reasoning) |
+| Reasoning | `minyan.Options{ThinkingLevel: minyan.ThinkingHigh}` | [Reasoning](docs/models.md#reasoning) |
 | To save and resume a chat | `a.Messages()`, `Options.Messages` | [Saving](docs/conversations.md#saving-a-conversation-and-prompt-caching) |
 | Chats longer than the context window | `Compaction{ContextWindow: 200_000}` | [Long conversations](docs/conversations.md#long-conversations) |
 | Messages while the model is busy | `a.Steer`, `a.FollowUp`, `a.Abort` | [Steering](docs/conversations.md#steering-and-follow-ups) |

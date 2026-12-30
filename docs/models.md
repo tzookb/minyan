@@ -22,7 +22,7 @@ Vendors retire model IDs, so check their list for the current ones.
 
 These parts depend on the vendor:
 
-- **[Reasoning](#reasoning)**: you say what a level means for your model.
+- **[Reasoning](#reasoning)**: `ThinkingLevel` works on most vendors, each in its own way.
 - **[Attachments](#images-and-files)**: which file types and web addresses work.
 - **[Native tool search](tools.md#deferred-tools)**: Claude only. The default search works on every
   model that can call tools.
@@ -76,23 +76,63 @@ bedrock.AnthropicChat("global.anthropic.claude-opus-5-6", bedrock.WithRegion("us
 
 [`examples/auth`](../examples/auth) picks the provider and credentials from a config file.
 
-## Reasoning
+## Answers as Go structs
 
-`ThinkingLevel` does nothing by itself: vendors name their reasoning options differently, so you
-say what a level means for your model in `ThinkingOptions`.
+`PromptAs` is `Prompt` for an answer your code can use. It takes the same struct tags as `NewTool`:
 
 ```go
-minyan.Options{
-    ThinkingLevel: minyan.ThinkingHigh,
-    Loop: minyan.LoopConfig{StreamOptions: minyan.StreamOptions{
-        ThinkingOptions: func(l minyan.ThinkingLevel) map[string]any {
-            return map[string]any{"effort": string(l)} // Claude; for OpenAI the key is "reasoning_effort"
-        },
-    }},
+type Trip struct {
+    City string `json:"city" desc:"Where to, e.g. Lisbon"`
+    Days int    `json:"days"`
+    Mood string `json:"mood,omitempty" enum:"calm,busy"`
 }
+
+trip, err := minyan.PromptAs[Trip](ctx, a, "Plan me a weekend by the sea")
+fmt.Println(trip.City, trip.Days)
 ```
 
-Which levels a model accepts is up to the vendor. `ThinkingOptions` is not called for `ThinkingOff`.
+- **The run** is a normal one: the agent can use its tools first, attachments work, and the reply joins
+  the transcript, as JSON.
+- **The check.** The vendor gets the schema and the reply is checked against it. A reply that doesn't
+  fit, because the model declined, ran out of tokens or broke the schema, is an `*minyan.OutputError`
+  with that reply in `Reply`. Nothing is retried for you.
+- **Optional fields.** Make a field optional when the prompt may not say what goes in it. For a
+  required one the model can make something up.
+- **Types.** The answer is a struct; put a list in a field. Maps, `any` and `json.RawMessage` panic,
+  because vendors can't promise their shape.
+- **Vendors.** The model has to support structured output. Gemini combines it with tools from Gemini 3
+  on. `bedrock.Chat` and MiniMax can't combine it with tools, so there `PromptAs` returns an error; for
+  Claude on Bedrock use `bedrock.AnthropicChat`.
+- **Caching.** On Claude, changing the schema between requests, or going from `Prompt` to `PromptAs`,
+  starts the prompt cache over.
+
+## Reasoning
+
+`ThinkingLevel` says how much the model reasons before it answers: `ThinkingMinimal`, `ThinkingLow`,
+`ThinkingMedium` or `ThinkingHigh`. It is sent the way the model's vendor wants it:
+
+| goai package | Sent |
+|---|---|
+| `anthropic`, and Claude on `azure`, `bedrock` and `vertex` | adaptive thinking and an effort; a token budget before Claude 4.6 |
+| `google` | a thinking level; a token budget for Gemini 2.5 |
+| `openai`, `azure`, `xai`, `openrouter`, `groq` and others with OpenAI's API, Gemini on `vertex` | `reasoning_effort` |
+| `ollama` | `think` |
+
+- Minimal is sent as low, because few models have a level below it.
+- Nothing is sent to Claude, Gemini and GPT models known not to reason, to vendors not in the table, or to
+  a model wrapped in a type of your own. Any other model that doesn't take the level answers with an error.
+- `ThinkingOff`, or no level, sends nothing. Models that reason by default still do.
+- Reasoning options of your own in `StreamOptions.ProviderOptions` replace all of this.
+
+To decide yourself what a level means, set `ThinkingOptions`:
+
+```go
+minyan.LoopConfig{StreamOptions: minyan.StreamOptions{
+    ThinkingOptions: func(l minyan.ThinkingLevel) map[string]any {
+        return map[string]any{"reasoning_effort": string(l), "reasoning_summary": "auto"}
+    },
+}}
+```
 
 ## Images and files
 

@@ -72,13 +72,19 @@ When a model call fails or the run is aborted, `Prompt` and `Continue` return an
 
 ```go
 reply, err := a.Prompt(ctx, question)
-var failed *minyan.RunError
+var api *minyan.APIError
 switch {
 case errors.Is(err, context.Canceled):         // a.Abort(), or ctx was canceled
-case errors.Is(err, context.DeadlineExceeded): // ctx timed out
-case errors.As(err, &failed):                  // the model call failed: failed.Message says why
+case errors.Is(err, context.DeadlineExceeded): // ctx or the connection timed out
+case errors.Is(err, minyan.ErrContentFilter):  // the vendor blocked the reply
+case errors.As(err, &api):                     // the vendor said no: api.StatusCode is 401 for a bad key, 429 for a rate limit
+case err != nil:                               // anything else, such as no network
 }
 ```
+
+A conversation that is too long for the model is a `*minyan.ContextOverflowError`. `api.StatusCode` is 0
+when the vendor reports the error in the middle of a reply. `Message.Err` has the same error in events
+and `a.Messages()`; it is not part of the JSON.
 
 `reply` then holds what had arrived. The failed turn is also in the transcript, as an assistant message with `StopReason` set to `error`
 or `aborted`, and the next `Prompt` carries on from there. A tool that fails doesn't end the run:
