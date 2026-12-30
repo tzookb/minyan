@@ -84,6 +84,23 @@ case errors.As(err, &failed):                  // the model call failed: failed.
 or `aborted`, and the next `Prompt` carries on from there. A tool that fails doesn't end the run:
 the model gets the error.
 
+## Limiting a run
+
+A run goes on for as long as the model calls tools. Set `MaxTurns` to cap the replies it may write
+for one `Prompt`; there is no limit by default:
+
+```go
+a := minyan.New(minyan.Options{Model: model, Tools: tools, Loop: minyan.LoopConfig{MaxTurns: 20}})
+
+reply, err := a.Prompt(ctx, question)
+if errors.Is(err, minyan.ErrMaxTurns) {
+    // The model wanted to go on. a.Continue(ctx) gives it 20 more turns.
+}
+```
+
+The tool calls of the last reply still run, so the transcript is complete and the next `Prompt` works
+too. A run whose last allowed reply is a finished answer returns no error. Queued messages stay queued.
+
 ## Partial replies
 
 A reply that was stopped, by leaving a `Stream` loop, `a.Abort()`, a canceled `ctx` or a failed

@@ -92,6 +92,7 @@ for e, err := range a.Stream(ctx, "And tomorrow?") {
 | To save and resume a chat | `a.Messages()`, `Options.Messages` | [Saving](docs/conversations.md#saving-a-conversation-and-prompt-caching) |
 | Chats longer than the context window | `Compaction{ContextWindow: 200_000}` | [Long conversations](docs/conversations.md#long-conversations) |
 | Messages while the model is busy | `a.Steer`, `a.FollowUp`, `a.Abort` | [Steering](docs/conversations.md#steering-and-follow-ups) |
+| A limit on model calls per prompt | `LoopConfig{MaxTurns: 20}` in `Options.Loop` | [Limits](docs/conversations.md#limiting-a-run) |
 | To approve, block or change tool calls | hooks in `Options.Loop` | [Hooks](docs/hooks-and-plugins.md#hooks) |
 | Tools and hooks that belong together | a `minyan.Plugin` | [Plugins](docs/hooks-and-plugins.md#plugins) |
 | OpenTelemetry traces | `telemetry.New(...)` in `Options.Plugins` | [Telemetry](docs/hooks-and-plugins.md#pluginstelemetry-opentelemetry-traces) |
