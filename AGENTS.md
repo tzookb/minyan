@@ -21,6 +21,7 @@ reply, err = a.Prompt(ctx, "What is this?", minyan.Image("image/png", png))
 reply, err = a.Send(ctx, msgs...)                               // messages you built yourself
 trip, err := minyan.PromptAs[Trip](ctx, a, "Plan a weekend")     // the answer as a Go struct
 a.Steer("Celsius, please"); a.FollowUp("And tomorrow?")         // while a run is in flight
+minyan.LoopConfig{MaxTurns: 20}                                 // Options.Loop; past it, Prompt returns ErrMaxTurns
 a.Messages()                                                    // the transcript; saves as JSON
 ```
 

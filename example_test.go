@@ -3,6 +3,7 @@ package minyan_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -162,4 +163,17 @@ func ExamplePlugin_wrapToolCall() {
 		},
 	}
 	minyan.New(minyan.Options{Plugins: []minyan.Plugin{deadline}})
+}
+
+// Cap the model calls of one prompt, and let the caller decide whether to go on.
+func ExampleErrMaxTurns() {
+	ask := func(ctx context.Context, model minyan.Model, tools []minyan.Tool, question string) (minyan.Message, error) {
+		a := minyan.New(minyan.Options{Model: model, Tools: tools, Loop: minyan.LoopConfig{MaxTurns: 20}})
+		reply, err := a.Prompt(ctx, question)
+		if errors.Is(err, minyan.ErrMaxTurns) {
+			return a.Continue(ctx) // 20 more turns, then give up
+		}
+		return reply, err
+	}
+	_ = ask
 }
