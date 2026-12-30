@@ -12,12 +12,17 @@ import (
 // runEcho runs one echo tool call with text "a" through the loop and returns the tool result message.
 func runEcho(t *testing.T, cfg LoopConfig) Message {
 	t.Helper()
+	return runEchoWith(t, cfg, nil)
+}
+
+func runEchoWith(t *testing.T, cfg LoopConfig, emit EventSink) Message {
+	t.Helper()
 	s := &scripted{replies: []Message{
 		{Content: []provider.Part{toolCall("1", "echo", `{"text":"a"}`)}, StopReason: StopToolUse},
 		{Content: []provider.Part{textPart("done")}, StopReason: StopStop},
 	}}
 	cfg.Stream = s.fn
-	out := RunLoop(context.Background(), []Message{User("go")}, &Context{Tools: []Tool{echoTool}}, cfg, nil)
+	out := RunLoop(context.Background(), []Message{User("go")}, &Context{Tools: []Tool{echoTool}}, cfg, emit)
 	if len(out) < 3 || out[2].Role != RoleToolResult {
 		t.Fatalf("no tool result in %+v", out)
 	}
@@ -250,8 +255,9 @@ func TestPrepareNextTurnHooks(t *testing.T) {
 	if len(u.Messages) != 2 || u.Messages[0].Text() != "m1" || u.Messages[1].Text() != "m2" {
 		t.Errorf("messages = %+v, want m1,m2", u.Messages)
 	}
-	if prepareNextTurn([]PrepareNextTurnHook{func(TurnContext) *TurnUpdate { return nil }}, TurnContext{}) != nil {
-		t.Error("all-nil hooks should return nil")
+	u = prepareNextTurn([]PrepareNextTurnHook{nil, func(TurnContext) *TurnUpdate { return nil }}, TurnContext{})
+	if u.Context != nil || u.Messages != nil || u.Model != nil || u.ThinkingLevel != "" {
+		t.Errorf("hooks that return nil changed something: %+v", u)
 	}
 }
 

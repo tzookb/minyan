@@ -33,12 +33,15 @@ failure by returning an error.
 | File | Holds |
 |---|---|
 | `agent.go` | `Agent`: transcript, queues, `Prompt`, `Stream`, `Send`, `Continue` |
-| `loop.go` | `RunLoop`: turns, tool execution, hooks |
+| `errors.go` | every error an app can check for, except `OutputError` and `ErrNothingToCompact` |
+| `loop.go` | `RunLoop`: turns and the hooks around them |
+| `toolcalls.go` | runs the tool calls of a reply: arguments, hooks, parallel or in order |
 | `types.go` | `Message`, `Tool`, `Event`, `LoopConfig` and the hook types |
 | `newtool.go`, `schema.go` | `NewTool` and JSON Schema from structs; argument validation |
 | `output.go` | `PromptAs`: answers as Go structs |
 | `parts.go` | `Text`, `Image`, `File` and their JSON form |
 | `thinking.go` | what a `ThinkingLevel` stands for at each vendor |
+| `convert.go` | transcript messages as the vendors get them |
 | `stream.go`, `caching.go`, `servercalls.go` | the model call through goai, prompt caching, the vendor's own tool calls |
 | `deferred.go` | tools the model searches for |
 | `compaction.go` | summaries of long conversations; `LoadRecent` |
@@ -57,6 +60,8 @@ failure by returning an error.
   messages throws away the prompt cache.
 - Hooks and subscribers run without the agent's lock held.
 - Tests script the model with `LoopConfig.Stream`, so they need no API key.
+- A reply that is not complete must end as a `RunError`, never as a finished answer. `errors_test.go`
+  checks this against each wire format.
 - When the public API changes, update the guide in `docs/`, `example_test.go` and
   this file with it, and `README.md` if it shows that part.
 - Works on every vendor by default. What only one vendor can do is opt-in, and its guide says so.

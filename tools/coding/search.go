@@ -284,15 +284,23 @@ func grepRipgrep(ctx context.Context, rg, searchPath string, isDir bool, pattern
 	if stopped {
 		return nil
 	}
-	var ee *exec.ExitError
-	if errors.As(err, &ee) && ee.ExitCode() != 1 {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = fmt.Sprintf("ripgrep exited with code %d", ee.ExitCode())
-		}
+	if err == nil {
+		err = sc.Err()
+	}
+	return rgError(err, stderr.String(), g.matches > 0)
+}
+
+// rgError is what went wrong in a ripgrep run that ended with err, or nil. It exits with 1 when nothing
+// matched, and with 2 also when it only had to skip something it may not read: then what it found counts.
+func rgError(err error, stderr string, found bool) error {
+	var exit *exec.ExitError
+	if err == nil || errors.As(err, &exit) && (exit.ExitCode() == 1 || exit.ExitCode() == 2 && found) {
+		return nil
+	}
+	if msg := strings.TrimSpace(stderr); msg != "" {
 		return errors.New(msg)
 	}
-	return nil
+	return fmt.Errorf("ripgrep failed: %w", err)
 }
 
 func grepWalk(ctx context.Context, searchPath string, isDir bool, pattern, glob string, ignoreCase, literal bool, ctxLines int, g *grepCollector) error {
@@ -389,103 +397,6 @@ func walkFiles(ctx context.Context, root string, isDir bool) ([]string, error) {
 	return out, err
 }
 
-// globFilter reports which paths, relative to the search directory, a glob of the model selects.
-// A leading "!" selects all others.
-func globFilter(glob string) func(rel string) bool {
-	glob, not := strings.CutPrefix(glob, "!")
-	glob = strings.TrimPrefix(glob, "./")
-	if glob == "" {
-		return func(string) bool { return true }
-	}
-	re := globRegexp(strings.TrimPrefix(glob, "/"))
-	return func(rel string) bool { return matchGlob(re, glob, rel) != not }
-}
-
-// rgGlob is globFilter for ripgrep, whose --glob can't be used: it brings back ignored files, even
-// those in .git. A glob for file names becomes a file type, which doesn't, so that ripgrep need not
-// search the other files. The results still have to pass the filter.
-func rgGlob(glob string) (args []string, keep func(rel string) bool) {
-	if name := strings.TrimPrefix(glob, "./"); name != "" && !strings.ContainsAny(name, "/:!") {
-		args = []string{"--type-add", "wanted:" + name, "--type", "wanted"}
-	}
-	return args, globFilter(glob)
-}
-
-// globRegexp converts a gitignore-style glob (**, *, ?, {a,b}, [..]) to a regexp.
-func globRegexp(glob string) *regexp.Regexp {
-	var b strings.Builder
-	b.WriteString("^")
-	braces := 0
-	for i := 0; i < len(glob); i++ {
-		c := glob[i]
-		switch c {
-		case '\\':
-			i++
-			if i < len(glob) {
-				b.WriteString(regexp.QuoteMeta(glob[i : i+1]))
-			}
-		case '*':
-			if i+1 < len(glob) && glob[i+1] == '*' {
-				i++
-				if i+1 < len(glob) && glob[i+1] == '/' {
-					i++
-					b.WriteString("(?:.*/)?")
-				} else {
-					b.WriteString(".*")
-				}
-			} else {
-				b.WriteString("[^/]*")
-			}
-		case '?':
-			b.WriteString("[^/]")
-		case '{':
-			braces++
-			b.WriteString("(?:")
-		case '}':
-			if braces == 0 {
-				b.WriteString(`\}`)
-				continue
-			}
-			braces--
-			b.WriteString(")")
-		case ',':
-			if braces == 0 {
-				b.WriteString(",")
-				continue
-			}
-			b.WriteString("|")
-		case '[':
-			j := strings.IndexByte(glob[i:], ']')
-			if j > 0 {
-				class := glob[i : i+j+1]
-				if strings.HasPrefix(class, "[!") {
-					class = "[^" + class[2:]
-				}
-				b.WriteString(class)
-				i += j
-			} else {
-				b.WriteString(`\[`)
-			}
-		default:
-			b.WriteString(regexp.QuoteMeta(string(c)))
-		}
-	}
-	b.WriteString("$")
-	re, err := regexp.Compile(b.String())
-	if err != nil {
-		return regexp.MustCompile("^" + regexp.QuoteMeta(glob) + "$")
-	}
-	return re
-}
-
-// matchGlob: patterns without '/' match the file name at any depth.
-func matchGlob(re *regexp.Regexp, glob, rel string) bool {
-	if !strings.Contains(glob, "/") {
-		return re.MatchString(filepath.Base(rel))
-	}
-	return re.MatchString(rel)
-}
-
 // Find finds files by glob (uses `rg --files` when available).
 func Find(cwd string) minyan.Tool {
 	const defaultLimit = 1000
@@ -525,10 +436,14 @@ func Find(cwd string) minyan.Tool {
 				args, keep := rgGlob(a.Pattern)
 				cmd := exec.CommandContext(ctx, rg, append([]string{"--no-config", "--files", "--hidden", "--glob", "!.git"}, args...)...)
 				cmd.Dir = dir
+				var stderr strings.Builder
+				cmd.Stderr = &stderr
 				out, err := cmd.Output()
-				var ee *exec.ExitError
-				if err != nil && !(errors.As(err, &ee) && ee.ExitCode() == 1) {
-					return minyan.ToolResult{}, fmt.Errorf("find failed: %v", err)
+				if ctx.Err() != nil {
+					return minyan.ToolResult{}, errors.New("Operation aborted")
+				}
+				if err := rgError(err, stderr.String(), len(out) > 0); err != nil {
+					return minyan.ToolResult{}, err
 				}
 				for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 					if l = filepath.ToSlash(strings.TrimPrefix(l, "./")); l != "" && keep(l) {

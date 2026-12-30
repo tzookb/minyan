@@ -1,6 +1,7 @@
 package minyan
 
 import (
+	"maps"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,6 +19,31 @@ func configuresReasoning(options map[string]any) bool {
 		}
 	}
 	return false
+}
+
+// providerOptions returns the app's own provider options with those for the thinking level added.
+func providerOptions(m Model, l ThinkingLevel, o StreamOptions) map[string]any {
+	out := map[string]any{}
+	maps.Copy(out, o.ProviderOptions)
+	if o.ThinkingOptions != nil {
+		if l != "" && l != ThinkingOff {
+			maps.Copy(out, o.ThinkingOptions(l))
+		}
+		return out
+	}
+	if configuresReasoning(out) {
+		return out
+	}
+	for k, v := range defaultThinking(m, l, o.MaxOutputTokens) {
+		// Google's options share one key, so keep the app's own next to the default.
+		if own, ok := out[k].(map[string]any); ok {
+			both := maps.Clone(own)
+			maps.Copy(both, v.(map[string]any))
+			v = both
+		}
+		out[k] = v
+	}
+	return out
 }
 
 // defaultThinking returns the provider options that l stands for on m, or nil when m can't reason

@@ -77,6 +77,7 @@ switch {
 case errors.Is(err, context.Canceled):         // a.Abort(), or ctx was canceled
 case errors.Is(err, context.DeadlineExceeded): // ctx or the connection timed out
 case errors.Is(err, minyan.ErrContentFilter):  // the vendor blocked the reply
+case errors.Is(err, minyan.ErrIncompleteReply): // the connection closed halfway: a.Prompt(ctx, "Go on") often helps
 case errors.As(err, &api):                     // the vendor said no: api.StatusCode is 401 for a bad key, 429 for a rate limit
 case err != nil:                               // anything else, such as no network
 }
@@ -88,7 +89,13 @@ and `a.Messages()`; it is not part of the JSON.
 
 `reply` then holds what had arrived. The failed turn is also in the transcript, as an assistant message with `StopReason` set to `error`
 or `aborted`, and the next `Prompt` carries on from there. A tool that fails doesn't end the run:
-the model gets the error.
+the model gets the error, also when the tool panicked or its arguments were wrong.
+
+These come without a `*minyan.RunError`, because no model call failed: `ErrBusy` when a run is already
+active, `ErrMaxTurns` (see below), and `ErrNothingToContinue` when `Continue` has no message to answer.
+
+A reply that hit the output token limit is not an error: check `reply.StopReason` for
+`minyan.StopLength`.
 
 ## Limiting a run
 
