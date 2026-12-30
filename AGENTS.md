@@ -38,6 +38,7 @@ failure by returning an error.
 | `newtool.go`, `schema.go` | `NewTool` and JSON Schema from structs; argument validation |
 | `output.go` | `PromptAs`: answers as Go structs |
 | `parts.go` | `Text`, `Image`, `File` and their JSON form |
+| `thinking.go` | what a `ThinkingLevel` stands for at each vendor |
 | `stream.go`, `caching.go`, `servercalls.go` | the model call through goai, prompt caching, the vendor's own tool calls |
 | `deferred.go` | tools the model searches for |
 | `compaction.go` | summaries of long conversations; `LoadRecent` |

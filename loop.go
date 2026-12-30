@@ -344,7 +344,7 @@ func streamAssistant(ctx context.Context, c *Context, cfg LoopConfig, emit Event
 	}
 	tools, search, msgs, err := planTools(c.Tools, answerCalls(msgs), cfg)
 	if err != nil {
-		final := Message{Role: RoleAssistant, StopReason: StopError, ErrorMessage: err.Error(), Timestamp: now()}
+		final := Message{Role: RoleAssistant, StopReason: StopError, ErrorMessage: err.Error(), Err: err, Timestamp: now()}
 		link(&final, lastID(c.Messages))
 		c.Messages = append(c.Messages, final)
 		emit(Event{Type: EventMessageStart, Message: &final})

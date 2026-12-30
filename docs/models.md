@@ -22,7 +22,7 @@ Vendors retire model IDs, so check their list for the current ones.
 
 These parts depend on the vendor:
 
-- **[Reasoning](#reasoning)**: you say what a level means for your model.
+- **[Reasoning](#reasoning)**: `ThinkingLevel` works on most vendors, each in its own way.
 - **[Attachments](#images-and-files)**: which file types and web addresses work.
 - **[Native tool search](tools.md#deferred-tools)**: Claude only. The default search works on every
   model that can call tools.
@@ -108,21 +108,31 @@ fmt.Println(trip.City, trip.Days)
 
 ## Reasoning
 
-`ThinkingLevel` does nothing by itself: vendors name their reasoning options differently, so you
-say what a level means for your model in `ThinkingOptions`.
+`ThinkingLevel` says how much the model reasons before it answers: `ThinkingMinimal`, `ThinkingLow`,
+`ThinkingMedium` or `ThinkingHigh`. It is sent the way the model's vendor wants it:
+
+| goai package | Sent |
+|---|---|
+| `anthropic`, and Claude on `azure`, `bedrock` and `vertex` | adaptive thinking and an effort; a token budget before Claude 4.6 |
+| `google` | a thinking level; a token budget for Gemini 2.5 |
+| `openai`, `azure`, `xai`, `openrouter`, `groq` and others with OpenAI's API, Gemini on `vertex` | `reasoning_effort` |
+| `ollama` | `think` |
+
+- Minimal is sent as low, because few models have a level below it.
+- Nothing is sent to Claude, Gemini and GPT models known not to reason, to vendors not in the table, or to
+  a model wrapped in a type of your own. Any other model that doesn't take the level answers with an error.
+- `ThinkingOff`, or no level, sends nothing. Models that reason by default still do.
+- Reasoning options of your own in `StreamOptions.ProviderOptions` replace all of this.
+
+To decide yourself what a level means, set `ThinkingOptions`:
 
 ```go
-minyan.Options{
-    ThinkingLevel: minyan.ThinkingHigh,
-    Loop: minyan.LoopConfig{StreamOptions: minyan.StreamOptions{
-        ThinkingOptions: func(l minyan.ThinkingLevel) map[string]any {
-            return map[string]any{"effort": string(l)} // Claude; for OpenAI the key is "reasoning_effort"
-        },
-    }},
-}
+minyan.LoopConfig{StreamOptions: minyan.StreamOptions{
+    ThinkingOptions: func(l minyan.ThinkingLevel) map[string]any {
+        return map[string]any{"reasoning_effort": string(l), "reasoning_summary": "auto"}
+    },
+}}
 ```
-
-Which levels a model accepts is up to the vendor. `ThinkingOptions` is not called for `ThinkingOff`.
 
 ## Images and files
 
