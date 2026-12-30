@@ -80,7 +80,7 @@ func main() {
 		loop.NativeToolSearch = claudeToolSearch
 	}
 	a := minyan.New(minyan.Options{
-		Model: anthropic.Chat("claude-opus-5-5"),
+		Model: anthropic.Chat("claude-opus-5-6"),
 		Tools: []minyan.Tool{
 			cityTool("get_time", "Current local time in a city", "14:05", false), // always loaded
 			cityTool("get_weather", "Current weather in a city", "sunny, 22°C", true),

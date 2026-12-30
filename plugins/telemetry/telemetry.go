@@ -8,10 +8,10 @@
 // Every run becomes one tree of spans, below the span in the ctx passed to Agent.Prompt if there is one:
 //
 //	invoke_agent support
-//	├── chat claude-opus-5-5
+//	├── chat claude-opus-5-6
 //	├── execute_tool get_weather
 //	│   └── the tool's own spans, and the runs of agents it starts
-//	└── chat claude-opus-5-5
+//	└── chat claude-opus-5-6
 //
 // The package only creates spans. Your app sets up the OpenTelemetry SDK, which decides where they go.
 package telemetry

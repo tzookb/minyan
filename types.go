@@ -19,7 +19,7 @@ import (
 	"github.com/zendev-sh/goai/provider"
 )
 
-// Model is a language model from any goai provider, for example anthropic.Chat("claude-opus-5-5").
+// Model is a language model from any goai provider, for example anthropic.Chat("claude-opus-5-6").
 type Model = provider.LanguageModel
 
 // Part is one piece of a message. Build one with Text, Image or File.
@@ -49,8 +49,8 @@ const (
 	StopAborted StopReason = "aborted"
 )
 
-// ThinkingLevel is a provider-neutral reasoning level. The default stream function maps it to
-// provider options when the provider supports it.
+// ThinkingLevel is a provider-neutral reasoning level. It has no effect until
+// StreamOptions.ThinkingOptions says which provider options a level stands for.
 type ThinkingLevel string
 
 const (

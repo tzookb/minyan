@@ -31,7 +31,7 @@ func main() {
 	tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exporter))
 
 	a := minyan.New(minyan.Options{
-		Model: anthropic.Chat("claude-opus-5-5"), // reads ANTHROPIC_API_KEY
+		Model: anthropic.Chat("claude-opus-5-6"), // reads ANTHROPIC_API_KEY
 		Tools: []minyan.Tool{minyan.NewTool("get_weather", "Current weather for a city",
 			func(_ context.Context, a weatherArgs) (string, error) { return "Sunny in " + a.City, nil })},
 		Plugins: []minyan.Plugin{telemetry.New(telemetry.Options{

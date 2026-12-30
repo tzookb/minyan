@@ -59,7 +59,7 @@ func WhoAmITool() minyan.Tool {
 
 func main() {
 	a := minyan.New(minyan.Options{
-		Model: anthropic.Chat("claude-opus-5-5"),
+		Model: anthropic.Chat("claude-opus-5-6"),
 		Tools: []minyan.Tool{WhoAmITool()},
 	})
 	a.Subscribe(trace.Print)

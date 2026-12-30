@@ -21,7 +21,7 @@ go get github.com/tzookb/minyan
 import "github.com/tzookb/minyan"
 
 a := minyan.New(minyan.Options{
-    Model: anthropic.Chat("claude-opus-5-5", anthropic.WithAPIKey(apiKey)),
+    Model: anthropic.Chat("claude-opus-5-6", anthropic.WithAPIKey(apiKey)),
 })
 
 reply, err := a.Prompt(ctx, "Say hello in five words.")
@@ -97,7 +97,7 @@ Each capability is a field you set or a function you call.
 | Tools of an MCP server | `mcp.Connect(...)` and `conn.Tools(ctx)` (see [below](#mcp-tools-of-mcp-servers)) |
 | The current user or device in tools | a value on the `ctx` you pass to `a.Prompt(ctx, ...)` |
 | Earlier conversation | `minyan.Options{Messages: ...}`, or `a.AppendMessages(...)` |
-| Reasoning | `minyan.Options{ThinkingLevel: minyan.ThinkingHigh}` |
+| Reasoning | `ThinkingLevel` and the options it stands for (see [below](#reasoning)) |
 | Hooks | `minyan.Options{Loop: minyan.LoopConfig{...}}` (see below) |
 | Tools and hooks that belong together | `minyan.Options{Plugins: []minyan.Plugin{...}}` (see [below](#plugins)) |
 | OpenTelemetry traces | `Plugins: []minyan.Plugin{telemetry.New(...)}` (see [below](#pluginstelemetry-opentelemetry-traces)) |
@@ -138,6 +138,24 @@ weather := minyan.NewTool("get_weather", "Current weather for a city",
 Examples: [`tool-args`](examples/tool-args) (arguments and validation),
 [`tool-deps`](examples/tool-deps) (injecting dependencies like a DB or API client),
 [`tool-context`](examples/tool-context) (per-request data like the user and device).
+
+### Reasoning
+
+`ThinkingLevel` does nothing by itself: vendors name their reasoning options differently, so you
+say what a level means for your model in `ThinkingOptions`.
+
+```go
+minyan.Options{
+    ThinkingLevel: minyan.ThinkingHigh,
+    Loop: minyan.LoopConfig{StreamOptions: minyan.StreamOptions{
+        ThinkingOptions: func(l minyan.ThinkingLevel) map[string]any {
+            return map[string]any{"effort": string(l)} // Claude; for OpenAI the key is "reasoning_effort"
+        },
+    }},
+}
+```
+
+Which levels a model accepts is up to the vendor. `ThinkingOptions` is not called for `ThinkingOff`.
 
 ### Passing the user, device and other request data to tools
 
@@ -578,10 +596,10 @@ Every run becomes one tree of spans, with the attribute names of OpenTelemetry's
 ```
 POST /chat                       your own span, from the ctx you pass to a.Prompt
 └── invoke_agent support         tokens of the whole run, error
-    ├── chat claude-opus-5-5     tokens, time to first chunk, finish reason, error
+    ├── chat claude-opus-5-6     tokens, time to first chunk, finish reason, error
     ├── execute_tool find_order  whether it failed
     │   └── SELECT orders        spans the tool makes with its ctx, also those of agents it runs
-    └── chat claude-opus-5-5
+    └── chat claude-opus-5-6
 ```
 
 - **Setup.** The plugin only creates spans. Your app sets up the OpenTelemetry SDK and its exporter.
