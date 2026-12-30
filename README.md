@@ -494,7 +494,7 @@ Which file types work depends on the model. You can also write a `minyan.Part` y
 example with a web address in `URL`. OpenAI fetches it; Claude and Gemini need the data, so there
 the request fails with an error that says so. Tool results only
 carry text to the model, unless you set `LoopConfig.ToolResultFiles`: then it also gets the images
-and files a tool returns.
+and files a tool returns. Without it, the model is told there is one it cannot see.
 
 ### Long conversations
 
@@ -575,7 +575,11 @@ minyan.Options{Tools: []minyan.Tool{coding.Read(cwd), coding.Grep(cwd)}}
 ```
 
 Output is truncated to 2000 lines or 50KB, and `bash` saves the full output to a temp file when it
-truncates. `grep` and `find` use ripgrep when it's installed.
+truncates. `grep` and `find` use ripgrep when it's installed. With or without it, they leave out what
+`.gitignore` (in a git repository) and `.ignore` files exclude.
+
+`read` also opens PNG, JPEG, GIF and WebP images up to 3.75MB. Set `LoopConfig.ToolResultFiles` for
+the model to see them.
 
 ### `bedrockauth`: AWS credentials for Amazon Bedrock
 
@@ -650,7 +654,8 @@ minyan.Options{Tools: slices.Concat(githubTools, fileTools)}
 - **Local servers** don't inherit your environment, only `PATH`, `HOME` and the like. Pass what they
   need in `Env`.
 - **Results.** The model gets the text, cut at 50KB (`MaxResultBytes`). Images stay in `Content` for
-  your UI, and `Details` is an `mcp.ResultDetails` with the structured result.
+  your UI, and the model sees them if you set [`ToolResultFiles`](#images-and-files). `Details` is an
+  `mcp.ResultDetails` with the structured result.
 - **Lost connections.** Calls then fail and the model sees the error. It does not reconnect by
   itself: call `mcp.Connect` again.
 
