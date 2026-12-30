@@ -54,8 +54,8 @@ func NewTool[Args any, Out ToolOutput](name, description string, run func(ctx co
 	}
 }
 
-// SchemaFor returns the JSON Schema of the struct T, for Tool.Parameters. Struct tags describe
-// the fields:
+// SchemaFor returns the JSON Schema of the struct T, for Tool.Parameters and PromptAs.
+// Struct tags describe the fields:
 //
 //   - json:"name" names the field, and json:"-" leaves it out.
 //   - desc:"..." tells the model what the field is for.
@@ -70,7 +70,7 @@ func NewTool[Args any, Out ToolOutput](name, description string, run func(ctx co
 func SchemaFor[T any]() json.RawMessage {
 	t := reflect.TypeFor[T]()
 	if t.Kind() != reflect.Struct || t == timeType {
-		panic(fmt.Sprintf("minyan: tool arguments must be a struct, got %s", t))
+		panic(fmt.Sprintf("minyan: %s must be a struct", t))
 	}
 	b, err := json.Marshal(schemaOf(t, t.String(), nil))
 	if err != nil {

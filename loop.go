@@ -335,6 +335,7 @@ func streamAssistant(ctx context.Context, c *Context, cfg LoopConfig, emit Event
 		Tools:         tools,
 		ToolSearch:    search,
 		ThinkingLevel: cfg.ThinkingLevel,
+		OutputSchema:  cfg.outputSchema,
 		Options:       cfg.StreamOptions,
 	}
 

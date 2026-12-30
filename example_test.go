@@ -86,6 +86,26 @@ func ExampleAgent_Stream() {
 	// Output: Sunny in Lisbon
 }
 
+func ExamplePromptAs() {
+	type Trip struct {
+		City string `json:"city" desc:"Where to, e.g. Lisbon"`
+		Days int    `json:"days"`
+	}
+	// Stands in for the model. Leave Loop.Stream out to talk to the real one.
+	reply := func(context.Context, minyan.Model, minyan.StreamRequest, func(minyan.StreamEvent)) minyan.Message {
+		return minyan.Assistant(`{"city":"Lisbon","days":3}`)
+	}
+	a := minyan.New(minyan.Options{Model: anthropic.Chat("claude-opus-5-6"), Loop: minyan.LoopConfig{Stream: reply}})
+
+	trip, err := minyan.PromptAs[Trip](context.Background(), a, "Plan me a weekend by the sea")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(trip.City, trip.Days)
+	// Output: Lisbon 3
+}
+
 func ExampleLoadRecent() {
 	// What a database holds, oldest first. The compaction replaced messages 1 and 2 with a summary.
 	saved := []minyan.Message{
