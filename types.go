@@ -49,8 +49,9 @@ const (
 	StopAborted StopReason = "aborted"
 )
 
-// ThinkingLevel is a provider-neutral reasoning level. It has no effect until
-// StreamOptions.ThinkingOptions says which provider options a level stands for.
+// ThinkingLevel is a provider-neutral reasoning level. The default stream function turns it into the
+// options of the model's vendor; see StreamOptions.ThinkingOptions to choose them yourself. Empty and
+// ThinkingOff send nothing, which leaves it to the model: some always reason.
 type ThinkingLevel string
 
 const (
@@ -74,10 +75,13 @@ type Message struct {
 	Content Parts `json:"content,omitempty"`
 
 	// Assistant fields.
-	StopReason   StopReason     `json:"stopReason,omitempty"`
-	ErrorMessage string         `json:"errorMessage,omitempty"`
-	Usage        provider.Usage `json:"usage,omitempty"`
-	Model        string         `json:"model,omitempty"`
+	StopReason   StopReason `json:"stopReason,omitempty"`
+	ErrorMessage string     `json:"errorMessage,omitempty"`
+	// Err is the error behind ErrorMessage, for errors.As with *APIError. It is not saved: a message
+	// loaded from JSON has only the text.
+	Err   error          `json:"-"`
+	Usage provider.Usage `json:"usage,omitempty"`
+	Model string         `json:"model,omitempty"`
 
 	// Tool result fields.
 	ToolCallID string `json:"toolCallId,omitempty"`

@@ -97,7 +97,7 @@ Each capability is a field you set or a function you call.
 | Tools of an MCP server | `mcp.Connect(...)` and `conn.Tools(ctx)` (see [below](#mcp-tools-of-mcp-servers)) |
 | The current user or device in tools | a value on the `ctx` you pass to `a.Prompt(ctx, ...)` |
 | Earlier conversation | `minyan.Options{Messages: ...}`, or `a.AppendMessages(...)` |
-| Reasoning | `ThinkingLevel` and the options it stands for (see [below](#reasoning)) |
+| Reasoning | `minyan.Options{ThinkingLevel: minyan.ThinkingHigh}` (see [below](#reasoning)) |
 | Hooks | `minyan.Options{Loop: minyan.LoopConfig{...}}` (see below) |
 | Tools and hooks that belong together | `minyan.Options{Plugins: []minyan.Plugin{...}}` (see [below](#plugins)) |
 | OpenTelemetry traces | `Plugins: []minyan.Plugin{telemetry.New(...)}` (see [below](#pluginstelemetry-opentelemetry-traces)) |
@@ -140,21 +140,31 @@ Examples: [`tool-args`](examples/tool-args) (arguments and validation),
 
 ### Reasoning
 
-`ThinkingLevel` does nothing by itself: vendors name their reasoning options differently, so you
-say what a level means for your model in `ThinkingOptions`.
+`ThinkingLevel` says how much the model reasons before it answers: `ThinkingMinimal`, `ThinkingLow`,
+`ThinkingMedium` or `ThinkingHigh`. It is sent the way the model's vendor wants it:
+
+| goai package | Sent |
+|---|---|
+| `anthropic`, and Claude on `azure`, `bedrock` and `vertex` | adaptive thinking and an effort; a token budget before Claude 4.6 |
+| `google` | a thinking level; a token budget for Gemini 2.5 |
+| `openai`, `azure`, `xai`, `openrouter`, `groq` and others with OpenAI's API, Gemini on `vertex` | `reasoning_effort` |
+| `ollama` | `think` |
+
+- Minimal is sent as low, because few models have a level below it.
+- Nothing is sent to Claude, Gemini and GPT models known not to reason, to vendors not in the table, or to
+  a model wrapped in a type of your own. Any other model that doesn't take the level answers with an error.
+- `ThinkingOff`, or no level, sends nothing. Models that reason by default still do.
+- Reasoning options of your own in `StreamOptions.ProviderOptions` replace all of this.
+
+To decide yourself what a level means, set `ThinkingOptions`:
 
 ```go
-minyan.Options{
-    ThinkingLevel: minyan.ThinkingHigh,
-    Loop: minyan.LoopConfig{StreamOptions: minyan.StreamOptions{
-        ThinkingOptions: func(l minyan.ThinkingLevel) map[string]any {
-            return map[string]any{"effort": string(l)} // Claude; for OpenAI the key is "reasoning_effort"
-        },
-    }},
-}
+minyan.LoopConfig{StreamOptions: minyan.StreamOptions{
+    ThinkingOptions: func(l minyan.ThinkingLevel) map[string]any {
+        return map[string]any{"reasoning_effort": string(l), "reasoning_summary": "auto"}
+    },
+}}
 ```
-
-Which levels a model accepts is up to the vendor. `ThinkingOptions` is not called for `ThinkingOff`.
 
 ### Passing the user, device and other request data to tools
 
@@ -395,13 +405,19 @@ When a model call fails or the run is aborted, `Prompt` and `Continue` return an
 
 ```go
 reply, err := a.Prompt(ctx, question)
-var failed *minyan.RunError
+var api *minyan.APIError
 switch {
 case errors.Is(err, context.Canceled):         // a.Abort(), or ctx was canceled
-case errors.Is(err, context.DeadlineExceeded): // ctx timed out
-case errors.As(err, &failed):                  // the model call failed: failed.Message says why
+case errors.Is(err, context.DeadlineExceeded): // ctx or the connection timed out
+case errors.Is(err, minyan.ErrContentFilter):  // the vendor blocked the reply
+case errors.As(err, &api):                     // the vendor said no: api.StatusCode is 401 for a bad key, 429 for a rate limit
+case err != nil:                               // anything else, such as no network
 }
 ```
+
+A conversation that is too long for the model is a `*minyan.ContextOverflowError`. `api.StatusCode` is 0
+when the vendor reports the error in the middle of a reply. `Message.Err` has the same error in events
+and `a.Messages()`; it is not part of the JSON.
 
 `reply` then holds what had arrived. The failed turn is also in the transcript, as an assistant message with `StopReason` set to `error`
 or `aborted`, and the next `Prompt` carries on from there. A tool that fails doesn't end the run:

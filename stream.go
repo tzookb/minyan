@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"strings"
 
 	"github.com/zendev-sh/goai"
@@ -39,8 +40,9 @@ type StreamOptions struct {
 	// ProviderOptions are sent as-is (for example {"thinking": {...}} for Anthropic or
 	// {"reasoning_effort": "high"} for OpenAI).
 	ProviderOptions map[string]any
-	// ThinkingOptions maps a thinking level to provider options merged over ProviderOptions.
-	// Nil leaves thinking to ProviderOptions.
+	// ThinkingOptions maps a thinking level to provider options merged over ProviderOptions. It is
+	// not called for ThinkingOff. Nil uses the options minyan knows for the model's vendor, unless
+	// ProviderOptions already set up reasoning.
 	ThinkingOptions func(ThinkingLevel) map[string]any
 	// PromptCaching caches the system prompt and the conversation, so each request (tool steps
 	// and follow-up prompts alike) re-reads the earlier history from the cache. See
@@ -63,8 +65,8 @@ type StreamRequest struct {
 }
 
 // StreamFn streams one assistant message. Contract: it must not fail out of band.
-// Failures are encoded in the returned message with StopReason error or aborted and
-// ErrorMessage set. onEvent is called synchronously for every event.
+// Failures are encoded in the returned message with StopReason error or aborted, and
+// ErrorMessage and Err set. onEvent is called synchronously for every event.
 type StreamFn func(ctx context.Context, model Model, req StreamRequest, onEvent func(StreamEvent)) Message
 
 // GoaiStream is the default StreamFn: a single-step goai.StreamText call with tools sent as
@@ -118,8 +120,18 @@ func GoaiStream(ctx context.Context, model Model, req StreamRequest, onEvent fun
 	for k, v := range o.ProviderOptions {
 		po[k] = v
 	}
-	if o.ThinkingOptions != nil && req.ThinkingLevel != "" && req.ThinkingLevel != ThinkingOff {
-		for k, v := range o.ThinkingOptions(req.ThinkingLevel) {
+	if o.ThinkingOptions != nil {
+		if req.ThinkingLevel != "" && req.ThinkingLevel != ThinkingOff {
+			maps.Copy(po, o.ThinkingOptions(req.ThinkingLevel))
+		}
+	} else if !configuresReasoning(po) {
+		for k, v := range defaultThinking(model, req.ThinkingLevel, o.MaxOutputTokens) {
+			// Google's options share one key, so keep the app's own next to the default.
+			if own, ok := po[k].(map[string]any); ok {
+				both := maps.Clone(own)
+				maps.Copy(both, v.(map[string]any))
+				v = both
+			}
 			po[k] = v
 		}
 	}
@@ -176,6 +188,9 @@ func GoaiStream(ctx context.Context, model Model, req StreamRequest, onEvent fun
 		if res.Response.Model != "" {
 			msg.Model = res.Response.Model
 		}
+		if res.FinishReason == provider.FinishContentFilter {
+			return finishWithError(ctx, msg, ErrContentFilter, onEvent)
+		}
 		msg.StopReason = mapFinish(res.FinishReason)
 	}
 	if len(msg.ToolCalls()) > 0 && msg.StopReason == StopStop {
@@ -195,6 +210,7 @@ func finishWithError(ctx context.Context, msg Message, err error, onEvent func(S
 	} else {
 		msg.StopReason = StopError
 		msg.ErrorMessage = err.Error()
+		msg.Err = err
 	}
 	onEvent(StreamEvent{Type: StreamError, Partial: clonePtr(msg)})
 	return msg

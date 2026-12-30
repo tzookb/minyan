@@ -293,7 +293,8 @@ func shouldCompact(c *Context, cfg LoopConfig) bool {
 }
 
 func isOverflow(m Message) bool {
-	return m.StopReason == StopError && goai.IsOverflow(m.ErrorMessage)
+	var tooLong *ContextOverflowError
+	return m.StopReason == StopError && (errors.As(m.Err, &tooLong) || goai.IsOverflow(m.ErrorMessage))
 }
 
 // compact summarizes the older part of c and appends the compaction message. On an error c is
@@ -402,6 +403,9 @@ func summarize(ctx context.Context, msgs []Message, previous string, cfg LoopCon
 
 	switch {
 	case reply.StopReason == StopError || reply.StopReason == StopAborted:
+		if reply.Err != nil {
+			return Message{}, fmt.Errorf("compaction failed: %w", reply.Err)
+		}
 		return Message{}, fmt.Errorf("compaction failed: %s", reply.ErrorMessage)
 	case reply.StopReason == StopLength:
 		return Message{}, errors.New("compaction failed: the summary hit the output limit")

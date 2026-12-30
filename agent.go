@@ -7,6 +7,8 @@ import (
 	"iter"
 	"slices"
 	"sync"
+
+	"github.com/zendev-sh/goai"
 )
 
 // QueueMode controls how many queued messages are injected at a drain point.
@@ -80,6 +82,9 @@ var ErrBusy = errors.New("agent is already processing a prompt; use Steer() or F
 
 // RunError is returned by Prompt and Continue when the run ended because a model call failed or was
 // aborted. The failed turn is in the transcript, and the next Prompt carries on from there.
+//
+// It wraps the error of the model call, so errors.As finds an *APIError or *ContextOverflowError in
+// it and errors.Is an ErrContentFilter.
 type RunError struct {
 	Reason  StopReason // StopError or StopAborted
 	Message string     // the ErrorMessage of the failed turn
@@ -93,9 +98,22 @@ func (e *RunError) Error() string {
 	return e.Message
 }
 
-// Unwrap makes errors.Is work for an aborted run: context.DeadlineExceeded when the ctx passed to
-// Prompt timed out, else context.Canceled. It is nil when the model call failed.
+// Unwrap returns the error of the model call, or nil if the stream function gave only a text. For an
+// aborted run it is context.DeadlineExceeded when the ctx passed to Prompt timed out, else
+// context.Canceled.
 func (e *RunError) Unwrap() error { return e.cause }
+
+// APIError is a vendor's refusal of a request. StatusCode tells a bad key (401) from a rate limit
+// (429); it is 0 when the vendor reported the error in the middle of a reply. ResponseBody can repeat
+// parts of the request, so don't show it to users.
+type APIError = goai.APIError
+
+// ContextOverflowError means that the conversation is too long for the model. See Compaction.
+type ContextOverflowError = goai.ContextOverflowError
+
+// ErrContentFilter means that the vendor's content filter blocked the reply or cut it off. The
+// blocked question stays in the transcript, so asking again is likely to be blocked too.
+var ErrContentFilter = errors.New("the vendor's content filter blocked the reply")
 
 // New creates an agent.
 func New(o Options) *Agent {
@@ -445,7 +463,7 @@ func (a *Agent) exclusive(ctx context.Context, fn func(context.Context, *Context
 				reply = *e.Message
 				a.lastError, failed = "", nil // a retry after a compaction clears the error before it
 				if e.Message.StopReason == StopError || e.Message.StopReason == StopAborted {
-					failed = &RunError{Reason: e.Message.StopReason, Message: e.Message.ErrorMessage}
+					failed = &RunError{Reason: e.Message.StopReason, Message: e.Message.ErrorMessage, cause: e.Message.Err}
 					if failed.Reason == StopAborted {
 						failed.cause = cmp.Or(ctx.Err(), context.Canceled)
 					}
