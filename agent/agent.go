@@ -84,7 +84,7 @@ func New(o Options) *Agent {
 	}
 	return &Agent{
 		opts:     o,
-		ctx:      Context{SystemPrompt: o.SystemPrompt, Tools: o.Tools, Messages: append([]Message(nil), o.Messages...)},
+		ctx:      Context{SystemPrompt: o.SystemPrompt, Tools: o.Tools, Messages: append([]Message(nil), identify(o.Messages)...)},
 		steering: queue{mode: o.SteeringMode},
 		followUp: queue{mode: o.FollowUpMode},
 	}
@@ -199,7 +199,7 @@ func (a *Agent) AppendMessages(msgs ...Message) error {
 	if a.streaming {
 		return ErrBusy
 	}
-	a.ctx.Messages = append(a.ctx.Messages, msgs...)
+	a.ctx.Messages = append(a.ctx.Messages, LinkMessages(a.ctx.Messages, msgs...)...)
 	return nil
 }
 
@@ -252,7 +252,43 @@ func (a *Agent) Continue(ctx context.Context) error {
 	return a.run(ctx, nil, true)
 }
 
+// Compact replaces the older messages with a summary now, whether or not Compaction.ContextWindow
+// is set. instructions is optional and tells the summarizer what to focus on. It fails with
+// ErrBusy while a run is active, and with ErrNothingToCompact when the conversation is short.
+func (a *Agent) Compact(ctx context.Context, instructions string) error {
+	return a.exclusive(ctx, func(runCtx context.Context, c *Context, cfg LoopConfig, emit EventSink) error {
+		_, err := compact(runCtx, c, cfg.withDefaults(), CompactManual, instructions, emit)
+		return err
+	})
+}
+
 func (a *Agent) run(ctx context.Context, start func(context.Context, *Context, LoopConfig, EventSink), cont bool) error {
+	return a.exclusive(ctx, func(runCtx context.Context, c *Context, cfg LoopConfig, emit EventSink) error {
+		if !cont {
+			start(runCtx, c, cfg, emit)
+			return nil
+		}
+		// Continue: when the last message is an assistant message, queued steering (then
+		// follow-up) messages become the new prompt instead of failing.
+		if endsWithReply(c.Messages) {
+			a.mu.Lock()
+			queued := a.steering.drain()
+			if len(queued) == 0 {
+				queued = a.followUp.drain()
+			}
+			a.mu.Unlock()
+			if len(queued) > 0 {
+				RunLoop(runCtx, queued, c, cfg, emit)
+				return nil
+			}
+		}
+		_, err := RunLoopContinue(runCtx, c, cfg, emit)
+		return err
+	})
+}
+
+// exclusive runs fn as the agent's only activity, on a copy of its context.
+func (a *Agent) exclusive(ctx context.Context, fn func(context.Context, *Context, LoopConfig, EventSink) error) error {
 	a.mu.Lock()
 	if a.streaming {
 		a.mu.Unlock()
@@ -275,16 +311,6 @@ func (a *Agent) run(ctx context.Context, start func(context.Context, *Context, L
 	cfg.ThinkingLevel = a.opts.ThinkingLevel
 	cfg.GetSteeringMessages = slices.Concat([]GetMessagesHook{func() []Message { a.mu.Lock(); defer a.mu.Unlock(); return a.steering.drain() }}, cfg.GetSteeringMessages)
 	cfg.GetFollowUpMessages = slices.Concat([]GetMessagesHook{func() []Message { a.mu.Lock(); defer a.mu.Unlock(); return a.followUp.drain() }}, cfg.GetFollowUpMessages)
-	var queued []Message
-	if cont {
-		// Continue: when the last message is an assistant message, queued steering (then
-		// follow-up) messages become the new prompt instead of failing.
-		if n := len(c.Messages); n > 0 && c.Messages[n-1].Role == RoleAssistant {
-			if queued = a.steering.drain(); len(queued) == 0 {
-				queued = a.followUp.drain()
-			}
-		}
-	}
 	a.mu.Unlock()
 
 	defer func() {
@@ -301,8 +327,11 @@ func (a *Agent) run(ctx context.Context, start func(context.Context, *Context, L
 		if e.Type == EventMessageEnd && e.Message != nil {
 			a.mu.Lock()
 			a.ctx.Messages = append(a.ctx.Messages, *e.Message)
-			if e.Message.Role == RoleAssistant && (e.Message.StopReason == StopError || e.Message.StopReason == StopAborted) {
-				a.lastError = e.Message.ErrorMessage
+			if e.Message.Role == RoleAssistant {
+				a.lastError = "" // a retry after a compaction clears the error before it
+				if e.Message.StopReason == StopError || e.Message.StopReason == StopAborted {
+					a.lastError = e.Message.ErrorMessage
+				}
 			}
 			a.mu.Unlock()
 		}
@@ -317,15 +346,5 @@ func (a *Agent) run(ctx context.Context, start func(context.Context, *Context, L
 		}
 	}
 
-	switch {
-	case start != nil:
-		start(runCtx, &c, cfg, emit)
-	case len(queued) > 0:
-		RunLoop(runCtx, queued, &c, cfg, emit)
-	default:
-		if _, err := RunLoopContinue(runCtx, &c, cfg, emit); err != nil {
-			return err
-		}
-	}
-	return nil
+	return fn(runCtx, &c, cfg, emit)
 }

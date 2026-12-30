@@ -61,6 +61,9 @@ func GoaiStream(ctx context.Context, model provider.LanguageModel, req StreamReq
 	msg := Message{Role: RoleAssistant, Model: model.ModelID(), Timestamp: now()}
 	onEvent(StreamEvent{Type: "start", Partial: clonePtr(msg)})
 
+	if err := checkAttachments(model, req.Messages); err != nil {
+		return finishWithError(ctx, msg, err, onEvent)
+	}
 	messages := req.Messages
 	if req.Options.PromptCaching {
 		messages = CacheBreakpoints(messages, req.Options.CacheTTL)

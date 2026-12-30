@@ -17,6 +17,8 @@ import (
 // ctx cancellation aborts the run; the aborted turn is still recorded.
 func RunLoop(ctx context.Context, prompts []Message, c *Context, cfg LoopConfig, emit EventSink) []Message {
 	emit = serialize(emit)
+	c.Messages = identify(c.Messages)
+	prompts = LinkMessages(c.Messages, prompts...)
 	newMessages := append([]Message(nil), prompts...)
 	c.Messages = append(c.Messages, prompts...)
 
@@ -37,15 +39,26 @@ func RunLoopContinue(ctx context.Context, c *Context, cfg LoopConfig, emit Event
 	if len(c.Messages) == 0 {
 		return nil, errors.New("cannot continue: no messages in context")
 	}
-	if c.Messages[len(c.Messages)-1].Role == RoleAssistant {
+	if endsWithReply(c.Messages) {
 		return nil, errors.New("cannot continue from message role: assistant")
 	}
 	emit = serialize(emit)
+	c.Messages = identify(c.Messages)
 	var newMessages []Message
 	emit(Event{Type: EventAgentStart})
 	emit(Event{Type: EventTurnStart})
 	runLoop(ctx, c, &newMessages, cfg, emit)
 	return newMessages, nil
+}
+
+// endsWithReply reports whether the last message, not counting compactions, is the assistant's.
+func endsWithReply(msgs []Message) bool {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if !isCompaction(msgs[i]) {
+			return msgs[i].Role == RoleAssistant
+		}
+	}
+	return false
 }
 
 func serialize(emit EventSink) EventSink {
@@ -59,17 +72,23 @@ func serialize(emit EventSink) EventSink {
 	}
 }
 
-func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopConfig, emit EventSink) {
+func (cfg LoopConfig) withDefaults() LoopConfig {
 	if cfg.Stream == nil {
 		cfg.Stream = GoaiStream
 	}
 	if cfg.ConvertToLLM == nil {
 		cfg.ConvertToLLM = DefaultConvertToLLM
 	}
+	return cfg
+}
+
+func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopConfig, emit EventSink) {
+	cfg = cfg.withDefaults()
 	steering := func() []Message { return pollMessages(cfg.GetSteeringMessages) }
 
 	var lastTurn *TurnContext
 	explicitContinuation := false
+	recovered := false // the last request was too long and is being retried
 	// The user may have typed while the run was starting.
 	pending := steering()
 
@@ -83,6 +102,7 @@ func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopCo
 					if u := prepareNextTurn(cfg.PrepareNextTurn, *lastTurn); u != nil {
 						if u.Context != nil {
 							c = u.Context
+							c.Messages = identify(c.Messages)
 						}
 						prepared = u.Messages
 						if u.Model != nil {
@@ -92,7 +112,7 @@ func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopCo
 							cfg.ThinkingLevel = u.ThinkingLevel
 						}
 					}
-					// Preparation can be slow (compaction): pick up steering queued meanwhile, but only
+					// Preparation can be slow: pick up steering queued meanwhile, but only
 					// poll again if the earlier poll returned nothing (one-at-a-time mode).
 					if len(pending) == 0 {
 						pending = steering()
@@ -103,6 +123,7 @@ func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopCo
 
 			for _, m := range append(prepared, pending...) {
 				m := m
+				link(&m, lastID(c.Messages))
 				emit(Event{Type: EventMessageStart, Message: &m})
 				emit(Event{Type: EventMessageEnd, Message: &m})
 				c.Messages = append(c.Messages, m)
@@ -110,6 +131,12 @@ func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopCo
 			}
 			pending = nil
 
+			if shouldCompact(c, cfg) {
+				// If it fails, the request may still fit: go on and let the provider decide.
+				if m, err := compact(ctx, c, cfg, CompactThreshold, "", emit); err == nil {
+					*newMessages = append(*newMessages, m)
+				}
+			}
 			msg := streamAssistant(ctx, c, cfg, emit)
 			*newMessages = append(*newMessages, msg)
 
@@ -117,10 +144,19 @@ func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopCo
 				t := TurnContext{Message: msg, Context: c, NewMessages: *newMessages}
 				finishTurn(ctx, cfg.FinishTurn, t)
 				emit(Event{Type: EventTurnEnd, Message: &msg})
+				if cfg.Compaction.ContextWindow > 0 && !recovered && isOverflow(msg) {
+					if m, err := compact(ctx, c, cfg, CompactOverflow, "", emit); err == nil {
+						*newMessages = append(*newMessages, m)
+						lastTurn = &t
+						recovered, hasMoreToolCalls = true, true
+						continue
+					}
+				}
 				emit(Event{Type: EventAgentEnd, Messages: *newMessages})
 				return
 			}
 
+			recovered = false
 			calls := msg.ToolCalls()
 			var results []Message
 			hasMoreToolCalls = false
@@ -128,7 +164,7 @@ func runLoop(ctx context.Context, c *Context, newMessages *[]Message, cfg LoopCo
 				var terminate bool
 				if msg.StopReason == StopLength {
 					// Output hit the token limit: every call may carry truncated arguments.
-					results = failTruncated(calls, emit)
+					results = failTruncated(msg.ID, calls, emit)
 				} else {
 					results, terminate = executeToolCalls(ctx, c, msg, calls, cfg, emit)
 				}
@@ -223,7 +259,7 @@ func prepareNextTurn(hooks []PrepareNextTurnHook, t TurnContext) *TurnUpdate {
 }
 
 func streamAssistant(ctx context.Context, c *Context, cfg LoopConfig, emit EventSink) Message {
-	msgs := c.Messages
+	msgs := modelView(c.Messages, c.Tools, cfg)
 	for _, hook := range cfg.TransformContext {
 		if hook != nil {
 			msgs = hook(ctx, msgs)
@@ -232,6 +268,7 @@ func streamAssistant(ctx context.Context, c *Context, cfg LoopConfig, emit Event
 	tools, search, msgs, err := planTools(c.Tools, msgs, cfg)
 	if err != nil {
 		final := Message{Role: RoleAssistant, StopReason: StopError, ErrorMessage: err.Error(), Timestamp: now()}
+		link(&final, lastID(c.Messages))
 		c.Messages = append(c.Messages, final)
 		emit(Event{Type: EventMessageStart, Message: &final})
 		emit(Event{Type: EventMessageEnd, Message: &final})
@@ -264,6 +301,7 @@ func streamAssistant(ctx context.Context, c *Context, cfg LoopConfig, emit Event
 	if final.Timestamp == 0 {
 		final.Timestamp = now()
 	}
+	link(&final, lastID(c.Messages))
 	c.Messages = append(c.Messages, final)
 	if !started {
 		emit(Event{Type: EventMessageStart, Message: &final})
@@ -272,14 +310,15 @@ func streamAssistant(ctx context.Context, c *Context, cfg LoopConfig, emit Event
 	return final
 }
 
-func failTruncated(calls []ToolCall, emit EventSink) []Message {
+func failTruncated(parent string, calls []ToolCall, emit EventSink) []Message {
 	var out []Message
 	for _, tc := range calls {
 		emit(Event{Type: EventToolExecutionStart, ToolCallID: tc.ID, ToolName: tc.Name, Args: tc.Arguments})
 		f := outcome{call: tc, result: errorResult(fmt.Sprintf(
 			"Tool call %q was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.", tc.Name)), isError: true}
 		emitEnd(f, emit)
-		m := resultMessage(f)
+		m := resultMessage(f, parent)
+		parent = m.ID
 		emitResultMessage(m, emit)
 		out = append(out, m)
 	}
@@ -304,6 +343,7 @@ func executeToolCalls(ctx context.Context, c *Context, msg Message, calls []Tool
 	for i, tc := range calls {
 		calls[i] = unwrapCall(tc, c.Tools)
 	}
+	parent := msg.ID // each result follows the one before it
 	sequential := cfg.ToolExecution == Sequential
 	for _, tc := range calls {
 		if t, ok := findTool(c.Tools, tc.Name); ok && t.ExecutionMode == Sequential {
@@ -324,7 +364,8 @@ func executeToolCalls(ctx context.Context, c *Context, msg Message, calls []Tool
 				f = finalize(ctx, c, msg, p, execute(ctx, p, emit), cfg)
 			}
 			emitEnd(f, emit)
-			m := resultMessage(f)
+			m := resultMessage(f, parent)
+			parent = m.ID
 			emitResultMessage(m, emit)
 			finals = append(finals, f)
 			msgs = append(msgs, m)
@@ -360,7 +401,8 @@ func executeToolCalls(ctx context.Context, c *Context, msg Message, calls []Tool
 	wg.Wait()
 	msgs := make([]Message, 0, len(finals))
 	for _, f := range finals {
-		m := resultMessage(f)
+		m := resultMessage(f, parent)
+		parent = m.ID
 		emitResultMessage(m, emit)
 		msgs = append(msgs, m)
 	}
@@ -513,12 +555,14 @@ func emitEnd(f outcome, emit EventSink) {
 	emit(Event{Type: EventToolExecutionEnd, ToolCallID: f.call.ID, ToolName: f.call.Name, Result: &r, IsError: f.isError, DurationMs: f.durationMs})
 }
 
-func resultMessage(f outcome) Message {
+func resultMessage(f outcome, parent string) Message {
 	content := f.result.Content
 	if content == nil {
 		content = []provider.Part{}
 	}
 	return Message{
+		ID:         newID(),
+		ParentID:   parent,
 		Role:       RoleToolResult,
 		ToolCallID: f.call.ID,
 		ToolName:   f.call.Name,

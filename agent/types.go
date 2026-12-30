@@ -18,7 +18,8 @@ const (
 	RoleAssistant  Role = "assistant"
 	RoleToolResult Role = "toolResult"
 	// RoleCustom marks app-defined messages (notifications, artifacts, ...). ConvertToLLM decides
-	// whether and how they reach the model; the default converter drops them.
+	// whether and how they reach the model; the default converter drops them. The loop adds one
+	// itself for each compaction, see CompactionType.
 	RoleCustom Role = "custom"
 )
 
@@ -48,6 +49,12 @@ const (
 // Message is one transcript entry. Content reuses goai parts so assistant messages replay
 // provider-native metadata (reasoning signatures, thought signatures) unchanged.
 type Message struct {
+	// ID names the message in its transcript and ParentID the message before it, "" for the first.
+	// The agent sets both when it adds the message, so they are there on message_end but not while
+	// a reply is streaming. They are never sent to the model.
+	ID       string `json:"id,omitempty"`
+	ParentID string `json:"parentId,omitempty"`
+
 	Role    Role  `json:"role"`
 	Content Parts `json:"content,omitempty"`
 
@@ -95,10 +102,22 @@ func (m Message) ToolCalls() []ToolCall {
 	return out
 }
 
-// UserText builds a user message.
-func UserText(text string) Message {
-	return Message{Role: RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: text}}, Timestamp: now()}
+// User builds a user message from parts: Text, Image, File.
+func User(parts ...provider.Part) Message {
+	return Message{Role: RoleUser, Content: parts, Timestamp: now()}
 }
+
+// Assistant builds a finished assistant message, for example to start an agent from a
+// conversation held elsewhere.
+func Assistant(parts ...provider.Part) Message {
+	return Message{Role: RoleAssistant, Content: parts, StopReason: StopStop, Timestamp: now()}
+}
+
+// UserText is User with a single text.
+func UserText(text string) Message { return User(Text(text)) }
+
+// AssistantText is Assistant with a single text.
+func AssistantText(text string) Message { return Assistant(Text(text)) }
 
 // ToolCall is a single tool-call block from an assistant message.
 type ToolCall struct {
@@ -122,7 +141,7 @@ type ToolResult struct {
 
 // TextResult is a convenience constructor.
 func TextResult(text string, details any) ToolResult {
-	return ToolResult{Content: []provider.Part{{Type: provider.PartText, Text: text}}, Details: details}
+	return ToolResult{Content: Parts{Text(text)}, Details: details}
 }
 
 // ExecutionMode controls how tool calls of one assistant message run.
@@ -249,7 +268,11 @@ type LoopConfig struct {
 	// ConvertToLLM converts transcript messages to provider messages before each call.
 	// Defaults to DefaultConvertToLLM.
 	ConvertToLLM func([]Message) []provider.Message
-	// TransformContext hooks run in order before ConvertToLLM (pruning, compaction, injection).
+	// Compaction replaces older messages with a summary when the conversation gets too long for
+	// the model. It is off until ContextWindow is set.
+	Compaction Compaction
+	// TransformContext hooks run in order before ConvertToLLM (pruning, injection). They get the
+	// messages as the latest compaction left them, starting with its summary.
 	// Each hook gets the messages the hook before it returned.
 	TransformContext []TransformContextHook
 
@@ -305,6 +328,9 @@ type Event struct {
 	Result        *ToolResult     `json:"result,omitempty"`
 	IsError       bool            `json:"isError,omitempty"`
 	DurationMs    *int64          `json:"durationMs,omitempty"`
+
+	// compaction_*
+	Compaction *CompactionInfo `json:"compaction,omitempty"`
 }
 
 const (
@@ -318,6 +344,9 @@ const (
 	EventToolExecutionStart = "tool_execution_start"
 	EventToolExecutionUpd   = "tool_execution_update"
 	EventToolExecutionEnd   = "tool_execution_end"
+	// The compaction message itself is announced with message events in between.
+	EventCompactionStart = "compaction_start"
+	EventCompactionEnd   = "compaction_end"
 )
 
 // EventSink receives loop events. It runs on the loop goroutine (or a tool goroutine for

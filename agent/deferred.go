@@ -124,7 +124,8 @@ func deferredTools(tools []Tool) []Tool {
 
 // loadedTools lists the deferred tools that msgs loaded, in first-use order. With all unset only
 // ToolSearchName results count. With all set, so do vendor search results and direct calls: the
-// model needs the definition of a tool it already used, or called with bad arguments.
+// model needs the definition of a tool it already used, or called with bad arguments. Tools that a
+// compaction carried over always count.
 func loadedTools(msgs []Message, deferred []Tool, all bool) []string {
 	if len(deferred) == 0 {
 		return nil
@@ -141,6 +142,11 @@ func loadedTools(msgs []Message, deferred []Tool, all bool) []string {
 		}
 	}
 	for _, m := range msgs {
+		if d, ok := m.Data.(CompactionData); ok && m.CustomType == CompactionType {
+			for _, name := range d.Tools {
+				add(name)
+			}
+		}
 		if m.Role == RoleToolResult && m.ToolName == ToolSearchName && !m.IsError {
 			for _, name := range searchDetails(m.Details).Loaded {
 				add(name)

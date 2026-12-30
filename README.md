@@ -137,7 +137,7 @@ See [`examples/deferred-tools`](examples/deferred-tools).
 |---|---|---|
 | `BeforeToolCall` | before each tool call | block the call (first block wins) or rewrite its arguments |
 | `AfterToolCall` | after each tool call | override fields of the result |
-| `TransformContext` | before each model call | prune, compact or inject messages; each hook gets the previous one's output |
+| `TransformContext` | before each model call | prune or inject messages; each hook gets the previous one's output |
 | `ConvertToLLM` | before each model call | control exactly which messages are sent (single function) |
 | `FinishTurn` | after each turn | continue or end the run (end wins) |
 | `PrepareNextTurn` | before the next turn | swap model, context or thinking level |
@@ -165,7 +165,7 @@ See [`examples/agent-hooks`](examples/agent-hooks).
 ### Events
 
 `Subscribe` receives every event of a run: `agent_start/end`, `turn_start/end`,
-`message_start/update/end` and `tool_execution_start/update/end`. `message_update` carries
+`message_start/update/end`, `tool_execution_start/update/end` and `compaction_start/end`. `message_update` carries
 streaming deltas (`text_delta`, `thinking_delta`, `toolcall_*`). Every `Message` has a `Role`
 (`user`, `assistant`, `toolResult` or `custom`), so you can tell user input, model output and
 tool output apart. Subscribers run on the loop goroutine without the agent's lock held, so they
@@ -196,6 +196,15 @@ _ = json.Unmarshal(b, &msgs)
 a = agent.New(agent.Options{Model: model, Tools: tools, Messages: msgs, Loop: loop})
 ```
 
+A conversation from another tool works the same way:
+
+```go
+Messages: []agent.Message{
+    agent.UserText("Plan me a trip to Lisbon"),
+    agent.AssistantText("Sure, how many days?"),
+}
+```
+
 Turn on caching so each request reads the earlier conversation from the cache instead of paying
 for it again:
 
@@ -208,6 +217,49 @@ On Claude this marks the system prompt, the end of the request and the end of th
 anything that changes the tools or the system prompt starts it over: a search with
 `LoadInToolList`, or a system prompt with the current time in it. `Usage` on
 each assistant message reports `CacheReadTokens` and `CacheWriteTokens`.
+
+### Images and files
+
+A message is a list of parts. `UserText` is the short form for a single text:
+
+```go
+a.Prompt(ctx, agent.User(agent.Text("What's in this picture?"), agent.Image("image/png", png)))
+a.Prompt(ctx, agent.User(agent.Text("Summarize this"), agent.File("report.pdf", "application/pdf", pdf)))
+```
+
+Which file types work depends on the model. You can also write a `provider.Part` yourself, for
+example with a web address in `URL`. OpenAI fetches it; Claude and Gemini need the data, so there
+the request fails with an error that says so. Tool results can only carry text to the model.
+
+### Long conversations
+
+Tell the loop how large the model's context window is, and it keeps conversations inside it:
+
+```go
+Loop: agent.LoopConfig{Compaction: agent.Compaction{ContextWindow: 200_000}}
+```
+
+When a request comes within `ReserveTokens` (16384) of the window, the model first writes a summary
+of the older messages. From then on it is sent that summary and the messages since, starting with
+about `KeepRecentTokens` (20000) of recent ones word for word. If the provider still rejects a
+request as too long, the loop compacts and retries once. `a.Compact(ctx, "keep the prices")`
+compacts on demand, also without `ContextWindow`.
+
+The transcript loses nothing. A compaction adds one message to it, which is saved like any other:
+
+```json
+{"id":"e5","parentId":"d4","role":"custom","customType":"compaction",
+ "data":{"summary":"...","firstKeptId":"c3","reason":"threshold","tokensBefore":185000}}
+```
+
+Every message has an `id` and the `parentId` of the one before it; `firstKeptId` is where the kept
+part starts. Use `agent.LinkMessages` for messages you save yourself before `AppendMessages`.
+
+- **Cost.** A compaction is one extra model call, and the cached conversation starts over after it.
+  `Compaction.Model` can be a cheaper model; its window has to fit the conversation too.
+- **Failure.** Without a complete summary the conversation stays as it was, and `compaction_end`
+  carries the error.
+- **Deferred tools** that were already found stay available.
 
 ## Optional packages
 

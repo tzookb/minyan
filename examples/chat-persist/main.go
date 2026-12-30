@@ -151,6 +151,8 @@ func main() {
 
 	var loop agent.LoopConfig
 	loop.StreamOptions.PromptCaching = true
+	// A conversation that outgrows this goes on from a summary. The file keeps every message.
+	loop.Compaction.ContextWindow = 200_000
 
 	a := agent.New(agent.Options{
 		Model:        anthropic.Chat("claude-opus-5-5"), // reads ANTHROPIC_API_KEY
@@ -168,7 +170,7 @@ func main() {
 		switch e.Type {
 		case agent.EventMessageEnd:
 			// Saving is this one event: it fires once for every message the agent adds to its
-			// transcript (user, assistant and tool result), in transcript order. Appending each
+			// transcript (user, assistant, tool result, compaction), in transcript order. Appending each
 			// one as it lands means a crash or Ctrl-C loses nothing that was already finished.
 			line, err := json.Marshal(e.Message)
 			if err == nil {
@@ -181,6 +183,8 @@ func main() {
 			if ae := e.AssistantEvent; ae != nil && ae.Type == "text_delta" {
 				fmt.Print(ae.Delta)
 			}
+		case agent.EventCompactionStart:
+			fmt.Print("\n[compacting the conversation]\n")
 		case agent.EventToolExecutionStart:
 			fmt.Printf("\n[tool] %s %s\n", e.ToolName, e.Args)
 		case agent.EventToolExecutionEnd:
