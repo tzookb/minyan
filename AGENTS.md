@@ -43,9 +43,11 @@ failure by returning an error.
 | `mcp/`, `prompt/`, `tools/coding/`, `bedrockauth/`, `plugins/telemetry/` | optional packages; the root never imports them |
 | `docs/` | the guides; `README.md` is only the way in |
 | `examples/` | runnable programs, one idea each |
+| `apps/` | full apps built on the library, each its own Go module; see `apps/README.md` |
 
 ## Rules
 
+- The library never imports from `apps/`, and stays at the root so that its import path is stable.
 - Nothing is on by default: no hidden system prompt, tools or environment lookups.
 - The JSON form of `Message`, `Part` and `Event` is saved to disk by apps. Don't change it.
 - Keep requests byte-stable between turns. Anything that reorders tools or rewrites earlier
@@ -56,4 +58,5 @@ failure by returning an error.
   this file with it, and `README.md` if it shows that part.
 - Works on every vendor by default. What only one vendor can do is opt-in, and its guide says so.
 
-Check your work with `gofmt -l . && go vet ./... && go test -race ./...`.
+Check your work with `gofmt -l . && go vet ./... && go test -race ./...`. That skips the apps, which are
+modules of their own: run the last two in `apps/web` as well, since library changes can break it.

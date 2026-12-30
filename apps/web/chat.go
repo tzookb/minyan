@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/tzookb/minyan"
-	"github.com/tzookb/minyan/examples/internal/faketools"
 	"github.com/zendev-sh/goai/provider"
 	"github.com/zendev-sh/goai/provider/anthropic"
 )
@@ -367,7 +366,7 @@ func (s *chats) start(id string, f *os.File, msgs []minyan.Message) *chat {
 	c.agent = minyan.New(minyan.Options{
 		Model:        m.new(m.ID),
 		SystemPrompt: "You are chatting with the user in a web page. Keep answers short. Markdown is rendered.",
-		Tools:        faketools.Deferred(),
+		Tools:        fakeTools(),
 		Plugins:      []minyan.Plugin{filesPlugin(c.uploads)},
 		Messages:     msgs,
 		Loop: minyan.LoopConfig{
