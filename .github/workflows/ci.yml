@@ -20,6 +20,9 @@ jobs:
         run: test -z "$(gofmt -l .)" || { gofmt -d .; exit 1; }
       - run: go vet ./...
       - run: go test -race ./...
+      # Each app is a module of its own, which ./... at the root leaves out.
+      - run: go vet ./... && go test -race ./...
+        working-directory: apps/web
 
   # The oldest Go in go.mod, and the systems the tests don't run on.
   build:
@@ -32,7 +35,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: go build ./...
+      - run: go build ./... && go -C apps/web build -o /dev/null .
         env:
           GOOS: ${{ matrix.goos }}
           GOTOOLCHAIN: local

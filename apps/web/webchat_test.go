@@ -459,3 +459,29 @@ func TestRejects(t *testing.T) {
 		t.Fatalf("cross-site request: status %d", res.StatusCode)
 	}
 }
+
+// A message sent the moment the reply before it is done must be saved once.
+func TestBackToBackMessages(t *testing.T) {
+	s := newChats(context.Background(), t.TempDir(), echo, 1_000_000)
+	for range 20 {
+		c, err := s.create(models[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 50 {
+			msg := minyan.User("hi")
+			updates := c.begin(msg)
+			s.runs.Go(func() { c.send(s.ctx, msg) })
+			for range updates { // until done
+			}
+		}
+		s.wait()
+		if err := c.file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		msgs, _, err := readTranscript(s.path(c.id))
+		if err != nil || len(msgs) != 101 { // model, then 50 messages and replies
+			t.Fatalf("%d messages saved, want 101: %v", len(msgs), err)
+		}
+	}
+}

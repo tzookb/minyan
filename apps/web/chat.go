@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/tzookb/minyan"
-	"github.com/tzookb/minyan/examples/internal/faketools"
 	"github.com/zendev-sh/goai/provider"
 	"github.com/zendev-sh/goai/provider/anthropic"
 )
@@ -253,7 +252,7 @@ func (c *chat) finish() []minyan.Message {
 // send answers msg and what is queued meanwhile, saves every message as it finishes, and emits the
 // progress.
 func (c *chat) send(ctx context.Context, msg minyan.Message) {
-	unsubscribe := c.agent.Subscribe(func(e minyan.Event) {
+	save := func(e minyan.Event) {
 		switch e.Type {
 		case minyan.EventMessageUpdate:
 			if text := e.TextDelta(); text != "" {
@@ -276,10 +275,13 @@ func (c *chat) send(ctx context.Context, msg minyan.Message) {
 			}
 			c.emit(update{Type: "message", Message: e.Message})
 		}
-	})
-	defer unsubscribe()
+	}
 	for next := []minyan.Message{msg}; len(next) > 0; next = c.finish() {
+		// Unsubscribe before finish: from then on the next reply can start, and with this one still
+		// subscribed its messages would be saved twice.
+		unsubscribe := c.agent.Subscribe(save)
 		_, err := c.agent.Send(ctx, next...)
+		unsubscribe()
 		// The page shows a failed model call from its message.
 		var failed *minyan.RunError
 		if err != nil && !errors.As(err, &failed) {
@@ -367,7 +369,7 @@ func (s *chats) start(id string, f *os.File, msgs []minyan.Message) *chat {
 	c.agent = minyan.New(minyan.Options{
 		Model:        m.new(m.ID),
 		SystemPrompt: "You are chatting with the user in a web page. Keep answers short. Markdown is rendered.",
-		Tools:        faketools.Deferred(),
+		Tools:        fakeTools(),
 		Plugins:      []minyan.Plugin{filesPlugin(c.uploads)},
 		Messages:     msgs,
 		Loop: minyan.LoopConfig{
