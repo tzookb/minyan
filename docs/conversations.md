@@ -63,7 +63,7 @@ Call `a.ClearQueues()` before `a.Abort()` to drop them instead. To replace the r
 call `a.Abort()` and then `a.Steer(...)`, and let this loop answer.
 
 A chat that takes messages at any time also needs a lock around "is a run active? steer, else start
-one". [`examples/steer`](../examples/steer) shows all of this in a terminal. [`apps/web`](../apps/web)
+one". [`examples/steer`](../examples/steer) shows all of this in a terminal. [`apps/chat`](../apps/chat)
 keeps a queue of its own through the `GetSteeringMessages` hook, so its page can show what is waiting.
 
 ## Errors
