@@ -3,17 +3,10 @@
 //
 //	ANTHROPIC_API_KEY=... go run .     # in apps/web, then open http://127.0.0.1:8080
 //
-// chat.go is where the app uses the library, files.go keeps attached files and lets the model open them,
-// store.go keeps conversations on disk, and server.go is the HTTP API. It has no login, so it only
-// answers this machine. The model has a bash tool that runs commands as you, without asking, so
-// mind what you attach: a file can hold instructions meant for the model.
-//
-// ui/ is the source of the page: React with shadcn/ui's AI Elements. dist/ is its build, which is
-// committed so that running the app needs no Node. After changing ui/, rebuild it:
-//
-//	cd apps/web/ui && npm install && npm run build
-//
-// or, with the Go server running, use npm run dev there for live reload.
+// The page and everything behind it is package chat in ../chat, which the desktop app uses too; here are
+// the models and tools of this app. It has no login, so it only answers this machine. The model has a
+// bash tool that runs commands as you, without asking, so mind what you attach: a file can hold
+// instructions meant for the model.
 package main
 
 import (
@@ -29,7 +22,30 @@ import (
 	"time"
 
 	"github.com/tzookb/minyan"
+	"github.com/tzookb/minyan/apps/chat"
+	"github.com/zendev-sh/goai/provider/anthropic"
 )
+
+// models lists what the user can pick; the first is the default. Any goai provider works here.
+func models(window int) []chat.Model {
+	claude := func(id, name string) chat.Model {
+		return chat.Model{ID: id, Name: name, Window: window, New: func() (minyan.Model, error) { return anthropic.Chat(id), nil }}
+	}
+	return []chat.Model{
+		claude("claude-haiku-5-5", "Haiku 5.5"),
+		claude("claude-opus-5-6", "Opus 5.6"),
+		claude("claude-sonnet-5-6", "Sonnet 5.6"),
+		claude("claude-fable-5-2", "Fable 5.2"),
+	}
+}
+
+func agent(c chat.Chat) minyan.Options {
+	return minyan.Options{
+		SystemPrompt: "You are chatting with the user in a web page. Keep answers short. Markdown is rendered.",
+		Tools:        append(fakeTools(), chat.Bash(c.Folder, "ANTHROPIC_API_KEY=")),
+		Loop:         minyan.LoopConfig{StreamOptions: minyan.StreamOptions{PromptCaching: true}},
+	}
+}
 
 // defaultDir is ~/.minyan/chats.
 func defaultDir() string {
@@ -57,8 +73,23 @@ func main() {
 	defer cancel()
 
 	// Canceling stop also aborts the replies in progress, which are saved as far as they got.
-	chats := newChats(stop, *dir, minyan.GoaiStream, *window)
-	srv := &http.Server{Addr: *addr, Handler: newServer(chats), ReadHeaderTimeout: 10 * time.Second}
+	choices := models(*window)
+	chats := chat.New(stop, chat.Options{
+		Store:   chat.Files(*dir),
+		Uploads: filepath.Join(*dir, "uploads"),
+		Models:  func() []chat.Model { return choices },
+		Agent:   agent,
+		Page: chat.Page{
+			Title: "Where to?",
+			Text:  "Ask about the weather, the time, museums or restaurants in any city. The answers are made up: this is a demo.",
+			Suggestions: []string{
+				"Do I need an umbrella in Lisbon right now?",
+				"Plan me an afternoon in Kyoto: a museum, then dinner",
+				"What time is it in Oslo, and how clean is the air?",
+			},
+		},
+	})
+	srv := &http.Server{Addr: *addr, Handler: chat.LocalOnly(chats), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-stop.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -70,5 +101,5 @@ func main() {
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
-	chats.wait()
+	chats.Wait()
 }

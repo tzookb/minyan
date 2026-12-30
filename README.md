@@ -114,6 +114,8 @@ For a backend in one file, with a JSON endpoint and a streaming one, see
 
 This repo also holds complete apps built on the library. They use the same public API you have.
 
+- [Desktop chat](apps/desktop): a chat app for Mac, Windows and Linux, with your own keys or local models,
+  and MCP tools.
 - [Web chat](apps/web): a chat in the browser, with saved conversations, attached files and
   a model you can change mid-conversation. Run it with `go -C apps/web run .`.
 
