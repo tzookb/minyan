@@ -4,4 +4,7 @@
 /partial-reply.json*
 /apps/web/web
 /apps/web/web.exe
+/apps/desktop/bin/
+/apps/desktop/desktop
+/apps/desktop/desktop.exe
 .DS_Store

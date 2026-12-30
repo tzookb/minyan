@@ -22,7 +22,12 @@ jobs:
       - run: go test -race ./...
       # Each app is a module of its own, which ./... at the root leaves out.
       - run: go vet ./... && go test -race ./...
+        working-directory: apps/chat
+      - run: go vet ./... && go test -race ./...
         working-directory: apps/web
+      # Its window needs the system's own libraries: the desktop job builds that.
+      - run: go vet ./app && go test -race ./app
+        working-directory: apps/desktop
 
   # The oldest Go in go.mod, and the systems the tests don't run on.
   build:
@@ -39,3 +44,34 @@ jobs:
         env:
           GOOS: ${{ matrix.goos }}
           GOTOOLCHAIN: local
+
+  # Windows of the desktop app are made with each system's own libraries, so each builds its own.
+  desktop:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            build: go build -tags production -trimpath -ldflags "-s -w" -o bin/minyan .
+          - os: windows-latest
+            build: go build -tags production -trimpath -ldflags "-s -w -H windowsgui" -o bin/minyan.exe .
+          - os: macos-latest
+            build: build/mac.sh && ditto -c -k --keepParent bin/minyan.app bin/minyan-mac.zip && rm -r bin/minyan.app
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache-dependency-path: apps/desktop/go.sum
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libgtk-4-dev libwebkitgtk-6.0-dev
+      - run: go test ./app
+      - run: ${{ matrix.build }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: minyan-${{ runner.os }}
+          path: apps/desktop/bin/
+          retention-days: 14
