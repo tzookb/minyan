@@ -47,6 +47,7 @@ jobs:
 
   # Windows of the desktop app are made with each system's own libraries, so each builds its own.
   desktop:
+    name: desktop (${{ matrix.os }})
     strategy:
       matrix:
         include:

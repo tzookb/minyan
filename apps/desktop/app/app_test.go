@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -59,7 +60,11 @@ func (c *client) do(method, path string, body any, want int) string {
 type object = map[string]any
 
 func TestStore(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "a b#c?.db") // the name must not end up in the URL's query
+	name := "a b#c%3f?.db" // none of it may be read as a part of the URL
+	if runtime.GOOS == "windows" {
+		name = strings.ReplaceAll(name, "?", "") // not allowed in file names
+	}
+	path := filepath.Join(t.TempDir(), name)
 	db, err := OpenDB(path)
 	if err != nil {
 		t.Fatal(err)
