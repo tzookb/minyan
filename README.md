@@ -96,6 +96,7 @@ for e, err := range a.Stream(ctx, "And tomorrow?") {
 | A limit on model calls per prompt | `LoopConfig{MaxTurns: 20}` in `Options.Loop` | [Limits](docs/conversations.md#limiting-a-run) |
 | To approve, block or change tool calls | hooks in `Options.Loop` | [Hooks](docs/hooks-and-plugins.md#hooks) |
 | Tools and hooks that belong together | a `minyan.Plugin` | [Plugins](docs/hooks-and-plugins.md#plugins) |
+| Sub-agents that work in the background | `subagents.New(...)` in `Options.Plugins` | [Sub-agents](docs/hooks-and-plugins.md#pluginssubagents-sub-agents-in-the-background) |
 | OpenTelemetry traces | `telemetry.New(...)` in `Options.Plugins` | [Telemetry](docs/hooks-and-plugins.md#pluginstelemetry-opentelemetry-traces) |
 
 The guides are [Models and credentials](docs/models.md), [Tools](docs/tools.md),
@@ -135,6 +136,7 @@ Small programs, one idea each. Clone the repo and run them from its root. They u
 | `go run ./examples/mcp` | tools of an MCP server |
 | `go run ./examples/agent-hooks` | hooks around tool calls |
 | `go run ./examples/plugin` | four plugins on one agent: to-do list, approval, token budget, tracing |
+| `go run ./examples/subagents` | an agent that hands work to others in the background |
 | `go run ./examples/telemetry` | OpenTelemetry spans of a run, printed |
 | `go run ./examples/chat` | an interactive chat in the terminal |
 | `go run ./examples/chat-persist -resume last` | the same, saved to disk and resumable |
