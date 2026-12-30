@@ -12,8 +12,8 @@ import (
 	"strings"
 )
 
-//go:embed all:web
-var web embed.FS
+//go:embed all:dist
+var dist embed.FS
 
 // newServer returns the page and its API:
 //
@@ -30,7 +30,7 @@ var web embed.FS
 //	POST /api/chats/{id}/stop      stop the reply in progress
 func newServer(s *chats) http.Handler {
 	mux := http.NewServeMux()
-	static, _ := fs.Sub(web, "web")
+	static, _ := fs.Sub(dist, "dist")
 	mux.Handle("GET /", http.FileServerFS(static))
 
 	mux.HandleFunc("GET /api/models", func(w http.ResponseWriter, _ *http.Request) { reply(w, models) })

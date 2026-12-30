@@ -8,7 +8,7 @@
 // answers this machine. The model has a bash tool that runs commands as you, without asking, so
 // mind what you attach: a file can hold instructions meant for the model.
 //
-// ui/ is the source of the page: React with shadcn/ui's AI Elements. web/ is its build, which is
+// ui/ is the source of the page: React with shadcn/ui's AI Elements. dist/ is its build, which is
 // committed so that running the app needs no Node. After changing ui/, rebuild it:
 //
 //	cd apps/web/ui && npm install && npm run build

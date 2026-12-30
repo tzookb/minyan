@@ -2,4 +2,6 @@
 /trace.jsonl
 /model.json
 /partial-reply.json*
+/apps/web/web
+/apps/web/web.exe
 .DS_Store

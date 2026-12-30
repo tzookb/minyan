@@ -113,8 +113,8 @@ For a backend in one file, with a JSON endpoint and a streaming one, see
 
 This repo also holds complete apps built on the library. They use the same public API you have.
 
-- [Web chat](examples/webchat): a chat in the browser, with saved conversations, attached files and
-  a model you can change mid-conversation. Run it with `go run ./examples/webchat`.
+- [Web chat](apps/web): a chat in the browser, with saved conversations, attached files and
+  a model you can change mid-conversation. Run it with `go -C apps/web run .`.
 
 ## Examples
 
