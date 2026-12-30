@@ -80,6 +80,12 @@ type listener struct {
 // ErrBusy is returned by Prompt and Continue while a run is active.
 var ErrBusy = errors.New("agent is already processing a prompt; use Steer() or FollowUp() to queue messages, or wait for completion")
 
+// ErrMaxTurns is returned by Prompt and Continue when LoopConfig.MaxTurns ended the run before the
+// model was done. Every tool call in the transcript has its result, so Continue lets the model carry on
+// with a new count. When it was a FinishTurn hook that wanted to go on after a finished reply, there
+// is nothing to continue from: send a new Prompt.
+var ErrMaxTurns = errors.New("the run reached its maximum number of turns")
+
 // RunError is returned by Prompt and Continue when the run ended because a model call failed or was
 // aborted. The failed turn is in the transcript, and the next Prompt carries on from there.
 //
@@ -302,8 +308,9 @@ func (a *Agent) Reset() {
 // until the run ends. It returns the last thing the assistant said.
 //
 // The error is a *RunError when the model call failed or the run was aborted; the reply then holds
-// what had arrived. A tool that fails is not an error: the model sees it and goes on. Use a
-// goroutine plus Steer, FollowUp and Abort for interactive use.
+// what had arrived. It is ErrMaxTurns when LoopConfig.MaxTurns cut the run short. A tool that fails
+// is not an error: the model sees it and goes on. Use a goroutine plus Steer, FollowUp and Abort for
+// interactive use.
 func (a *Agent) Prompt(ctx context.Context, text string, attachments ...Part) (Message, error) {
 	return a.Send(ctx, User(text, attachments...))
 }
@@ -311,8 +318,8 @@ func (a *Agent) Prompt(ctx context.Context, text string, attachments ...Part) (M
 // Send is Prompt for messages you built yourself, or several at once.
 func (a *Agent) Send(ctx context.Context, msgs ...Message) (Message, error) {
 	return a.exclusive(ctx, func(runCtx context.Context, c *Context, cfg LoopConfig, emit EventSink) error {
-		RunLoop(runCtx, msgs, c, cfg, emit)
-		return nil
+		_, err := runPrompts(runCtx, msgs, c, cfg, emit)
+		return err
 	})
 }
 
@@ -340,11 +347,11 @@ func (a *Agent) Stream(ctx context.Context, text string, attachments ...Part) it
 			defer close(events)
 			defer func() { panicked = recover() }()
 			_, err = a.exclusive(ctx, func(runCtx context.Context, c *Context, cfg LoopConfig, emit EventSink) error {
-				RunLoop(runCtx, []Message{User(text, attachments...)}, c, cfg, func(e Event) {
+				_, err := runPrompts(runCtx, []Message{User(text, attachments...)}, c, cfg, func(e Event) {
 					emit(e)
 					events <- e
 				})
-				return nil
+				return err
 			})
 		}()
 		defer func() {
@@ -373,8 +380,8 @@ func (a *Agent) Continue(ctx context.Context) (Message, error) {
 		// After a finished reply the queued messages become the new prompt.
 		if endsWithReply(c.Messages) {
 			if queued := a.drainQueued(); len(queued) > 0 {
-				RunLoop(runCtx, queued, c, cfg, emit)
-				return nil
+				_, err := runPrompts(runCtx, queued, c, cfg, emit)
+				return err
 			}
 		}
 		_, err := RunLoopContinue(runCtx, c, cfg, emit)

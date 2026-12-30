@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -13,9 +14,17 @@ import (
 	"github.com/tzookb/minyan"
 )
 
-var imageExts = map[string]string{
-	".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
-	".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+// maxImageBytes is the largest image Anthropic takes: 5 MB, counted in base64. A larger one would
+// make the provider refuse this request and every later one.
+const maxImageBytes = 5 << 20 / 4 * 3
+
+// imageType goes by the bytes, not the name. It is "" for anything models don't take as an image.
+func imageType(b []byte) string {
+	switch kind := http.DetectContentType(b); kind {
+	case "image/png", "image/jpeg", "image/gif", "image/webp":
+		return kind
+	}
+	return ""
 }
 
 // ReadDetails is attached to read results.
@@ -23,12 +32,13 @@ type ReadDetails struct {
 	Truncation *Truncation `json:"truncation,omitempty"`
 }
 
-// Read reads a file, with line offsets and truncation.
+// Read reads a file, with line offsets and truncation. An image is returned as an image, which the
+// model sees when LoopConfig.ToolResultFiles is set.
 func Read(cwd string) minyan.Tool {
 	return minyan.Tool{
 		Name:  "read",
 		Label: "read",
-		Description: fmt.Sprintf("Read the contents of a file. Supports text files. For text files, output is truncated to %d lines or %dKB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+		Description: fmt.Sprintf("Read the contents of a file. Supports text files and images (png, jpg, gif, webp). For text files, output is truncated to %d lines or %dKB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
 			DefaultMaxLines, DefaultMaxBytes/1024),
 		PromptSnippet:    "Read file contents",
 		PromptGuidelines: []string{"Use read to examine files instead of cat or sed."},
@@ -50,17 +60,20 @@ func Read(cwd string) minyan.Tool {
 				return minyan.ToolResult{}, fmt.Errorf("Operation aborted")
 			}
 			abs := resolveReadPath(a.Path, cwd)
-			if mime, ok := imageExts[strings.ToLower(filepath.Ext(abs))]; ok {
-				st, err := os.Stat(abs)
-				if err != nil {
-					return minyan.ToolResult{}, err
-				}
-				// goai tool results are text-only, so images are described rather than attached.
-				return text(fmt.Sprintf("Read image file [%s] (%s). Image attachments are not supported by this harness; describe what you need from it instead.", mime, FormatSize(int(st.Size()))), nil), nil
-			}
 			data, err := os.ReadFile(abs)
 			if err != nil {
 				return minyan.ToolResult{}, err
+			}
+			if kind := imageType(data); kind != "" {
+				if len(data) > maxImageBytes {
+					return minyan.ToolResult{}, fmt.Errorf("The image is too large to open: %s, the limit is %s. Make a smaller copy first", FormatSize(len(data)), FormatSize(maxImageBytes))
+				}
+				r := text(fmt.Sprintf("Read image file [%s] (%s)", kind, FormatSize(len(data))), nil)
+				r.Content = append(r.Content, minyan.Image(kind, data))
+				return r, nil
+			}
+			if strings.EqualFold(filepath.Ext(abs), ".bmp") {
+				return minyan.ToolResult{}, fmt.Errorf("BMP images can't be opened. Convert it to PNG first")
 			}
 			content := strings.TrimPrefix(string(data), "\ufeff")
 			all := strings.Split(content, "\n")

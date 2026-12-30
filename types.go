@@ -327,6 +327,13 @@ type LoopConfig struct {
 	// embeddings. It is not used with native search.
 	SearchTools SearchToolsFunc
 
+	// MaxTurns is how many replies the model may write in one run; 0 is no limit. Tool calls of the
+	// last one still run. If the run would then go on for their results or for TurnContinue, it
+	// ends with ErrMaxTurns. If the last reply was a finished answer, it ends without an error.
+	// Either way queued messages stay queued. Every Prompt and Continue counts from zero. Calls
+	// that write compaction summaries, and requests they make room for, don't count.
+	MaxTurns int
+
 	ToolExecution ExecutionMode
 	// BeforeToolCall hooks run in order. The first hook that blocks wins and the rest are
 	// skipped. A hook that rewrites Args passes them on to the hooks after it.

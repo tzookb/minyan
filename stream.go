@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"strings"
 
@@ -306,7 +307,7 @@ func convertToLLM(msgs []Message, files bool) []provider.Message {
 				Type:       provider.PartToolResult,
 				ToolCallID: m.ToolCallID,
 				ToolName:   cmp.Or(called[m.ToolCallID], m.ToolName),
-				ToolOutput: toolOutputText(m),
+				ToolOutput: toolOutputText(m, files),
 			}
 			if n := len(out); n > 0 && out[n-1].Role == provider.RoleTool {
 				out[n-1].Content = append(out[n-1].Content, part)
@@ -314,7 +315,7 @@ func convertToLLM(msgs []Message, files bool) []provider.Message {
 				out = append(out, provider.Message{Role: provider.RoleTool, Content: []Part{part}})
 			}
 			for _, p := range m.Content {
-				if files && (p.Type == provider.PartImage || p.Type == provider.PartFile) && (p.URL != "" || p.RemoteRef != nil) {
+				if files && isFile(p) && hasData(p) {
 					from := strings.TrimSpace("From the " + m.ToolName + " tool: " + p.Filename)
 					waiting = append(waiting, Text(from), p)
 				}
@@ -325,14 +326,25 @@ func convertToLLM(msgs []Message, files bool) []provider.Message {
 	return out
 }
 
-func toolOutputText(m Message) string {
+func isFile(p Part) bool  { return p.Type == provider.PartImage || p.Type == provider.PartFile }
+func hasData(p Part) bool { return p.URL != "" || p.RemoteRef != nil }
+
+// toolOutputText is the text of a result. Only here is it known whether the model gets the images
+// and files too (files), so tools don't say it: a note stands in for each one it doesn't get.
+func toolOutputText(m Message, files bool) string {
 	var b strings.Builder
+	add := func(s string) {
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(s)
+	}
 	for _, p := range m.Content {
-		if p.Type == provider.PartText {
-			if b.Len() > 0 {
-				b.WriteString("\n")
-			}
-			b.WriteString(p.Text)
+		switch {
+		case p.Type == provider.PartText:
+			add(p.Text)
+		case isFile(p) && !(files && hasData(p)):
+			add(fmt.Sprintf("[%s: you cannot see it]", cmp.Or(p.Filename, p.MediaType, string(p.Type))))
 		}
 	}
 	s := b.String()
