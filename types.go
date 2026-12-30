@@ -349,6 +349,9 @@ type LoopConfig struct {
 	// PrepareNextTurn hooks run in order. A later hook sees the Context an earlier one set.
 	// Messages from all hooks are joined; for Context, Model and ThinkingLevel the later one wins.
 	PrepareNextTurn []PrepareNextTurnHook
+
+	// outputSchema is the shape of the replies, set by PromptAs.
+	outputSchema json.RawMessage
 }
 
 // Event is emitted by the loop. Type is one of the Event* constants.

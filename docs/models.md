@@ -76,6 +76,36 @@ bedrock.AnthropicChat("global.anthropic.claude-opus-5-6", bedrock.WithRegion("us
 
 [`examples/auth`](../examples/auth) picks the provider and credentials from a config file.
 
+## Answers as Go structs
+
+`PromptAs` is `Prompt` for an answer your code can use. It takes the same struct tags as `NewTool`:
+
+```go
+type Trip struct {
+    City string `json:"city" desc:"Where to, e.g. Lisbon"`
+    Days int    `json:"days"`
+    Mood string `json:"mood,omitempty" enum:"calm,busy"`
+}
+
+trip, err := minyan.PromptAs[Trip](ctx, a, "Plan me a weekend by the sea")
+fmt.Println(trip.City, trip.Days)
+```
+
+- **The run** is a normal one: the agent can use its tools first, attachments work, and the reply joins
+  the transcript, as JSON.
+- **The check.** The vendor gets the schema and the reply is checked against it. A reply that doesn't
+  fit, because the model declined, ran out of tokens or broke the schema, is an `*minyan.OutputError`
+  with that reply in `Reply`. Nothing is retried for you.
+- **Optional fields.** Make a field optional when the prompt may not say what goes in it. For a
+  required one the model can make something up.
+- **Types.** The answer is a struct; put a list in a field. Maps, `any` and `json.RawMessage` panic,
+  because vendors can't promise their shape.
+- **Vendors.** The model has to support structured output. Gemini combines it with tools from Gemini 3
+  on. `bedrock.Chat` and MiniMax can't combine it with tools, so there `PromptAs` returns an error; for
+  Claude on Bedrock use `bedrock.AnthropicChat`.
+- **Caching.** On Claude, changing the schema between requests, or going from `Prompt` to `PromptAs`,
+  starts the prompt cache over.
+
 ## Reasoning
 
 `ThinkingLevel` does nothing by itself: vendors name their reasoning options differently, so you

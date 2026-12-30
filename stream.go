@@ -3,6 +3,7 @@ package minyan
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -60,7 +61,9 @@ type StreamRequest struct {
 	// ToolSearch is the vendor's search tool to send along, or nil. See LoopConfig.NativeToolSearch.
 	ToolSearch    *provider.ToolDefinition
 	ThinkingLevel ThinkingLevel
-	Options       StreamOptions
+	// OutputSchema is the JSON Schema the reply has to follow, or nil for free text. See PromptAs.
+	OutputSchema json.RawMessage
+	Options      StreamOptions
 }
 
 // StreamFn streams one assistant message. Contract: it must not fail out of band.
@@ -76,6 +79,13 @@ func GoaiStream(ctx context.Context, model Model, req StreamRequest, onEvent fun
 
 	if err := checkAttachments(model, req.Messages); err != nil {
 		return finishWithError(ctx, msg, err, onEvent)
+	}
+	if len(req.OutputSchema) > 0 {
+		m, err := withOutput(model, req.OutputSchema, len(req.Tools) > 0)
+		if err != nil {
+			return finishWithError(ctx, msg, err, onEvent)
+		}
+		model = m
 	}
 	messages := req.Messages
 	if req.Options.PromptCaching {

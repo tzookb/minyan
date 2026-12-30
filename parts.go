@@ -82,11 +82,7 @@ func dataURL(mediaType string, data []byte) string {
 // checkAttachments fails for images and files that goai would leave out of the request without a
 // word. OpenAI-style providers fetch web addresses themselves, the ones below only take the data.
 func checkAttachments(model Model, msgs []provider.Message) error {
-	t := reflect.TypeOf(model)
-	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	_, vendor, _ := strings.Cut(t.PkgPath(), "/goai/provider/")
+	vendor := vendorOf(model)
 	switch vendor {
 	case "anthropic", "google", "bedrock", "vertex", "minimax":
 	default:
@@ -105,4 +101,15 @@ func checkAttachments(model Model, msgs []provider.Message) error {
 		}
 	}
 	return nil
+}
+
+// vendorOf returns the name of the goai provider package that model comes from, or "" for a model
+// from elsewhere. Claude is "anthropic" on every cloud, except through Bedrock's Converse API.
+func vendorOf(model Model) string {
+	t := reflect.TypeOf(model)
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	_, vendor, _ := strings.Cut(t.PkgPath(), "/goai/provider/")
+	return vendor
 }
