@@ -1,8 +1,6 @@
 package minyan
 
 import (
-	"path"
-	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -36,7 +34,7 @@ func defaultThinking(m Model, l ThinkingLevel, maxOutput int) map[string]any {
 	id := strings.ToLower(m.ModelID())
 	id = id[strings.LastIndex(id, "/")+1:]
 
-	switch goaiPackage(m) {
+	switch vendorOf(m) {
 	case "anthropic": // also Claude on Azure, and AnthropicChat of bedrock and vertex
 		adaptive, ok := claudeThinking(id)
 		if !ok {
@@ -92,19 +90,6 @@ func defaultThinking(m Model, l ThinkingLevel, maxOutput int) map[string]any {
 		return map[string]any{"reasoning_effort": effort}
 	}
 	return nil
-}
-
-// goaiPackage is the name of the goai package that m's type is from, or "". A goai model doesn't
-// say which vendor it calls, and its id doesn't either: many vendors serve the same models.
-func goaiPackage(m Model) string {
-	t := reflect.TypeOf(m)
-	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	if _, pkg, ok := strings.Cut(t.PkgPath(), "zendev-sh/goai/"); ok {
-		return path.Base(pkg)
-	}
-	return ""
 }
 
 var claudeVersion = regexp.MustCompile(`claude-[a-z]+-(\d+)(?:-(\d{1,2}))?(?:\D|$)`)
