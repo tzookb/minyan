@@ -254,3 +254,36 @@ func TestPrepareNextTurnHooks(t *testing.T) {
 		t.Error("all-nil hooks should return nil")
 	}
 }
+
+// A panic on a tool's goroutine would end the process; it has to arrive where the app can recover.
+func TestHookPanicReachesCaller(t *testing.T) {
+	afterTool := func(context.Context, ToolCallContext) *AfterToolCallResult { panic("hook") }
+	onToolEnd := func(e Event) {
+		if e.Type == EventToolEnd {
+			panic("subscriber")
+		}
+	}
+	for _, mode := range []ExecutionMode{Parallel, Sequential} {
+		for want, setup := range map[string]func(*Agent){
+			"hook":       func(a *Agent) { a.opts.Loop.AfterToolCall = []AfterToolCallHook{afterTool} },
+			"subscriber": func(a *Agent) { a.Subscribe(onToolEnd) },
+		} {
+			t.Run(string(mode)+" "+want, func(t *testing.T) {
+				s := &scripted{replies: []Message{
+					{Content: []provider.Part{toolCall("1", "echo", `{"text":"a"}`), toolCall("2", "echo", `{"text":"b"}`)}, StopReason: StopToolUse},
+				}}
+				a := New(Options{Model: fakeModel{}, Tools: []Tool{echoTool}, Loop: LoopConfig{Stream: s.fn, ToolExecution: mode}})
+				setup(a)
+				defer func() {
+					if r := recover(); r != want {
+						t.Errorf("recovered %v, want %q", r, want)
+					}
+					if a.IsStreaming() {
+						t.Error("the agent is still busy")
+					}
+				}()
+				_, _ = a.Prompt(context.Background(), "go")
+			})
+		}
+	}
+}

@@ -433,6 +433,10 @@ func executeToolCalls(ctx context.Context, c *Context, msg Message, calls []Tool
 	// tool_execution_end in completion order and result messages in source order.
 	finals := make([]outcome, len(calls))
 	var wg sync.WaitGroup
+	// A panic in a hook or subscriber must reach the caller of Prompt, as in sequential mode. Left
+	// on a tool's goroutine it would end the process, out of reach of any recover in the app.
+	var panicOnce sync.Once
+	var panicked any
 	for i, tc := range calls {
 		emit(Event{Type: EventToolStart, ToolCallID: tc.ID, ToolName: tc.Name, Args: tc.Arguments})
 		p, imm := prepareCall(ctx, c, msg, tc, cfg)
@@ -444,6 +448,11 @@ func executeToolCalls(ctx context.Context, c *Context, msg Message, calls []Tool
 		wg.Add(1)
 		go func(i int, p prepared) {
 			defer wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					panicOnce.Do(func() { panicked = r })
+				}
+			}()
 			var f outcome
 			if ctx.Err() != nil {
 				f = outcome{call: p.call, result: errorResult("Operation aborted"), isError: true}
@@ -455,6 +464,9 @@ func executeToolCalls(ctx context.Context, c *Context, msg Message, calls []Tool
 		}(i, p)
 	}
 	wg.Wait()
+	if panicked != nil {
+		panic(panicked)
+	}
 	msgs := make([]Message, 0, len(finals))
 	for _, f := range finals {
 		m := resultMessage(f, parent)

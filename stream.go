@@ -142,7 +142,6 @@ func GoaiStream(ctx context.Context, model Model, req StreamRequest, onEvent fun
 		return finishWithError(ctx, msg, err, onEvent)
 	}
 
-	argBuf := map[string]*strings.Builder{}
 	for chunk := range ts.Stream() {
 		switch chunk.Type {
 		case provider.ChunkText:
@@ -155,15 +154,8 @@ func GoaiStream(ctx context.Context, model Model, req StreamRequest, onEvent fun
 			if findToolPart(&msg, chunk.ToolCallID) == nil {
 				msg.Content = append(msg.Content, Part{Type: provider.PartToolCall, ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName})
 			}
-			argBuf[chunk.ToolCallID] = &strings.Builder{}
 			onEvent(StreamEvent{Type: StreamToolCallStart, ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName, Partial: clonePtr(msg)})
 		case provider.ChunkToolCallDelta:
-			b := argBuf[chunk.ToolCallID]
-			if b == nil {
-				b = &strings.Builder{}
-				argBuf[chunk.ToolCallID] = b
-			}
-			b.WriteString(chunk.ToolInput)
 			onEvent(StreamEvent{Type: StreamToolCallDelta, ToolCallID: chunk.ToolCallID, ToolName: chunk.ToolName, Delta: chunk.ToolInput, Partial: clonePtr(msg)})
 		case provider.ChunkToolCall:
 			p := findToolPart(&msg, chunk.ToolCallID)

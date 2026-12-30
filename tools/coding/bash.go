@@ -136,7 +136,7 @@ func runBash(ctx context.Context, cwd, command string, timeout time.Duration, ti
 	cmd := exec.Command(shell, "-c", command)
 	cmd.Dir = cwd
 	cmd.Env = append(os.Environ(), env...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(cmd)
 	out := &outputBuffer{}
 	// An OS pipe (not io.Pipe) so Wait returns when the shell exits even if background children
 	// still hold the write end.
@@ -182,7 +182,7 @@ func runBash(ctx context.Context, cwd, command string, timeout time.Duration, ti
 
 	kill := func() {
 		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			killProcessGroup(cmd)
 		}
 	}
 	waitDone := make(chan error, 1)
