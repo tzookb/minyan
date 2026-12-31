@@ -1,6 +1,7 @@
 package minyan
 
 import (
+	"errors"
 	"maps"
 	"regexp"
 	"strconv"
@@ -123,13 +124,51 @@ var claudeVersion = regexp.MustCompile(`claude-[a-z]+-(\d+)(?:-(\d{1,2}))?(?:\D|
 // claudeThinking reports whether a Claude model can reason, and whether it is told how much by
 // effort (4.6 and later) rather than by a token budget.
 func claudeThinking(id string) (adaptive, ok bool) {
+	major, minor := claudeNumber(id)
+	return major > 4 || major == 4 && minor >= 6, major >= 4
+}
+
+// claudeNumber returns the version of a Claude model, or zeros for any other.
+func claudeNumber(id string) (major, minor int) {
 	v := claudeVersion.FindStringSubmatch(id)
 	if v == nil {
-		return false, false
+		return 0, 0
 	}
-	major, _ := strconv.Atoi(v[1])
-	minor, _ := strconv.Atoi(v[2]) // 0 when there is none, or a date
-	return major > 4 || major == 4 && minor >= 6, major >= 4
+	major, _ = strconv.Atoi(v[1])
+	minor, _ = strconv.Atoi(v[2]) // 0 when there is none, or a date
+	return major, minor
+}
+
+// dropOldThinking adds to options that Claude leaves out thinking that no longer fits, and reports
+// whether it did. Claude 5.1 and later tie their thinking to the system prompt, tools and messages
+// before it. Without this they can reject a conversation whose prompt or tools changed, or that was
+// compacted. It is part of adaptive thinking, which these models use when nothing is set.
+func dropOldThinking(m Model, options map[string]any) bool {
+	major, minor := claudeNumber(strings.ToLower(m.ModelID()))
+	if vendorOf(m) != "anthropic" || major < 5 || major == 5 && minor < 1 {
+		return false
+	}
+	own, ok := options["thinking"].(map[string]any)
+	if options["thinking"] != nil && !ok || own["type"] != nil && own["type"] != "adaptive" {
+		return false
+	}
+	for _, k := range []string{"blockBinding", "block_binding"} {
+		if _, set := own[k]; set {
+			return false // the app decides
+		}
+	}
+	thinking := map[string]any{"type": "adaptive"}
+	maps.Copy(thinking, own)
+	thinking["blockBinding"] = map[string]any{"prefixMismatchBehavior": "drop_block"}
+	options["thinking"] = thinking
+	return true
+}
+
+// rejectsDropping reports whether err says that the platform doesn't know what dropOldThinking adds.
+func rejectsDropping(err error) bool {
+	var api *APIError
+	return errors.As(err, &api) && api.StatusCode == 400 &&
+		(strings.Contains(api.Message, "block_binding") || strings.Contains(api.Message, "thinking-binding-controls"))
 }
 
 func geminiThinks(id string) bool {

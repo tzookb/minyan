@@ -118,18 +118,31 @@ func (r *replyReader) stream(ctx context.Context, model Model, req StreamRequest
 		}
 		called = m
 	}
-	ts, err := goai.StreamText(ctx, called, goaiOptions(model, req)...)
+	options := providerOptions(model, req.ThinkingLevel, req.Options)
+	dropping := dropOldThinking(model, options)
+	res, err := r.call(ctx, called, goaiOptions(req, options))
+	if dropping && rejectsDropping(err) {
+		// Not every cloud that serves Claude has to know the setting.
+		options = providerOptions(model, req.ThinkingLevel, req.Options)
+		res, err = r.call(ctx, called, goaiOptions(req, options))
+	}
 	if err != nil {
 		return err
+	}
+	return r.complete(ctx, res)
+}
+
+// call makes one request and reads its reply.
+func (r *replyReader) call(ctx context.Context, model Model, opts []goai.Option) (*goai.TextResult, error) {
+	ts, err := goai.StreamText(ctx, model, opts...)
+	if err != nil {
+		return nil, err
 	}
 	for chunk := range ts.Stream() {
 		r.read(chunk)
 	}
 	res := ts.Result()
-	if err := ts.Err(); err != nil {
-		return err
-	}
-	return r.complete(ctx, res)
+	return res, ts.Err()
 }
 
 // read adds one chunk to the message.
@@ -196,8 +209,8 @@ func (r *replyReader) fail(ctx context.Context, err error) {
 	r.msg.StopReason, r.msg.ErrorMessage, r.msg.Err = StopError, err.Error(), err
 }
 
-// goaiOptions translates req into the options of goai.StreamText. model says which vendor it is for.
-func goaiOptions(model Model, req StreamRequest) []goai.Option {
+// goaiOptions translates req into the options of goai.StreamText, with the provider options to send.
+func goaiOptions(req StreamRequest, providerOptions map[string]any) []goai.Option {
 	o := req.Options
 	messages := req.Messages
 	if o.PromptCaching {
@@ -225,8 +238,8 @@ func goaiOptions(model Model, req StreamRequest) []goai.Option {
 			opts = append(opts, goai.WithCacheTTL(o.CacheTTL))
 		}
 	}
-	if po := providerOptions(model, req.ThinkingLevel, o); len(po) > 0 {
-		opts = append(opts, goai.WithProviderOptions(po))
+	if len(providerOptions) > 0 {
+		opts = append(opts, goai.WithProviderOptions(providerOptions))
 	}
 	return opts
 }

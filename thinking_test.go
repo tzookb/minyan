@@ -65,7 +65,10 @@ func TestDefaultThinking(t *testing.T) {
 	grok := xai.Chat("grok-4.7", xai.WithAPIKey("x"), xai.WithHTTPClient(c))
 	local := func(id string) Model { return ollama.Chat(id, ollama.WithHTTPClient(c)) }
 
-	const adaptive = `{"output_config":{"effort":"high"},"thinking":{"display":"summarized","type":"adaptive"}}`
+	// Claude 5.1 and later are also told to leave out thinking that no longer fits.
+	const adaptive = `{"output_config":{"effort":"high"},"thinking":{"block_binding":{"prefix_mismatch_behavior":"drop_block"},"display":"summarized","type":"adaptive"}}`
+	const adaptive46 = `{"output_config":{"effort":"high"},"thinking":{"display":"summarized","type":"adaptive"}}`
+	const dropping = `{"thinking":{"block_binding":{"prefix_mismatch_behavior":"drop_block"},"type":"adaptive"}}`
 	for _, tt := range []struct {
 		name  string
 		model Model
@@ -74,10 +77,16 @@ func TestDefaultThinking(t *testing.T) {
 		want  string // the parts of the request about reasoning
 	}{
 		{"claude", claude("claude-opus-5-6"), ThinkingHigh, StreamOptions{}, adaptive},
-		{"claude 4.6", claude("claude-sonnet-4-6"), ThinkingHigh, StreamOptions{}, adaptive},
+		{"claude 4.6", claude("claude-sonnet-4-6"), ThinkingHigh, StreamOptions{}, adaptive46},
 		{"claude minimal", claude("claude-opus-5-6"), ThinkingMinimal, StreamOptions{}, strings.Replace(adaptive, "high", "low", 1)},
-		{"claude off", claude("claude-opus-5-6"), ThinkingOff, StreamOptions{}, `{}`},
-		{"claude no level", claude("claude-opus-5-6"), "", StreamOptions{}, `{}`},
+		{"claude off", claude("claude-opus-5-6"), ThinkingOff, StreamOptions{}, dropping},
+		{"claude no level", claude("claude-opus-5-6"), "", StreamOptions{}, dropping},
+		{"claude 5", claude("claude-opus-5"), "", StreamOptions{}, `{}`},
+		{"claude without thinking", claude("claude-sonnet-5-5"), "", StreamOptions{ProviderOptions: map[string]any{"thinking": map[string]any{"type": "between_tools"}}},
+			`{"thinking":{"type":"between_tools"}}`},
+		{"claude, the app rather fails", claude("claude-opus-5-6"), "",
+			StreamOptions{ProviderOptions: map[string]any{"thinking": map[string]any{"type": "adaptive", "blockBinding": map[string]any{"prefixMismatchBehavior": "error"}}}},
+			`{"thinking":{"block_binding":{"prefix_mismatch_behavior":"error"},"type":"adaptive"}}`},
 		{"old claude", claude("claude-haiku-4-5-20251001"), ThinkingHigh, StreamOptions{}, `{"thinking":{"budget_tokens":8192,"type":"enabled"}}`},
 		{"old claude, dated", claude("claude-sonnet-4-20250514"), ThinkingMedium, StreamOptions{}, `{"thinking":{"budget_tokens":4096,"type":"enabled"}}`},
 		{"old claude, small limit", claude("claude-haiku-4-5"), ThinkingHigh, StreamOptions{MaxOutputTokens: 4000}, `{"thinking":{"budget_tokens":2000,"type":"enabled"}}`},
@@ -103,11 +112,11 @@ func TestDefaultThinking(t *testing.T) {
 		{"old gpt on openrouter", router("openai/gpt-4o"), ThinkingHigh, StreamOptions{}, `{}`},
 		{"ollama", local("qwen3"), ThinkingHigh, StreamOptions{}, `{"think":true}`},
 		{"ollama gpt-oss", local("gpt-oss:20b"), ThinkingHigh, StreamOptions{}, `{"think":"high"}`},
-		{"the app's options win", claude("claude-opus-5-6"), ThinkingHigh, StreamOptions{ProviderOptions: map[string]any{"effort": "max"}}, `{"output_config":{"effort":"max"}}`},
+		{"the app's options win", claude("claude-opus-5-6"), ThinkingHigh, StreamOptions{ProviderOptions: map[string]any{"effort": "max"}}, `{"output_config":{"effort":"max"},"thinking":{"block_binding":{"prefix_mismatch_behavior":"drop_block"},"type":"adaptive"}}`},
 		{"the app's levels win", claude("claude-opus-5-6"), ThinkingHigh,
 			StreamOptions{ThinkingOptions: func(l ThinkingLevel) map[string]any { return map[string]any{"effort": "x" + string(l)} }},
-			`{"output_config":{"effort":"xhigh"}}`},
-		{"the app wants none", claude("claude-opus-5-6"), ThinkingHigh, StreamOptions{ThinkingOptions: func(ThinkingLevel) map[string]any { return nil }}, `{}`},
+			`{"output_config":{"effort":"xhigh"},"thinking":{"block_binding":{"prefix_mismatch_behavior":"drop_block"},"type":"adaptive"}}`},
+		{"the app wants none", claude("claude-opus-5-6"), ThinkingHigh, StreamOptions{ThinkingOptions: func(ThinkingLevel) map[string]any { return nil }}, dropping},
 	} {
 		r.body = nil
 		GoaiStream(context.Background(), tt.model, StreamRequest{
@@ -127,6 +136,58 @@ func TestDefaultThinking(t *testing.T) {
 		}
 		if b, _ := json.Marshal(got); string(b) != tt.want {
 			t.Errorf("%s:\n got %s\nwant %s", tt.name, b, tt.want)
+		}
+	}
+}
+
+// transport answers requests by itself.
+type transport func(*http.Request) (*http.Response, error)
+
+func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A cloud that doesn't know how to leave out old thinking is asked again without it.
+func TestDroppingThinkingIsOptional(t *testing.T) {
+	for _, tt := range []struct {
+		message string
+		calls   int
+	}{
+		{"thinking.adaptive.block_binding: Extra inputs are not permitted", 2},
+		{"Unexpected value(s) `thinking-binding-controls-2026-08-01` for the `anthropic-beta` header", 2},
+		{"max_tokens: too large", 1},
+	} {
+		var bodies []string
+		c := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+			b, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			bodies = append(bodies, string(b))
+			w := httptest.NewRecorder()
+			if strings.Contains(string(b), "block_binding") {
+				w.WriteHeader(400)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": tt.message}})
+				return w.Result(), nil
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.WriteString(`data: {"type":"message_start","message":{"id":"m","content":[],"usage":{}}}
+
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}
+
+data: {"type":"content_block_stop","index":0}
+
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{}}
+
+data: {"type":"message_stop"}
+
+`)
+			return w.Result(), nil
+		})}
+		m := anthropic.Chat("claude-opus-5-6", anthropic.WithAPIKey("x"), anthropic.WithHTTPClient(c))
+		reply, err := New(Options{Model: m}).Prompt(context.Background(), "hi")
+		if len(bodies) != tt.calls || (tt.calls == 2) != (err == nil && reply.Text() == "Hello") {
+			t.Errorf("%s: %d requests, %q, %v", tt.message, len(bodies), reply.Text(), err)
 		}
 	}
 }

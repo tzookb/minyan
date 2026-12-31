@@ -124,6 +124,10 @@ fmt.Println(trip.City, trip.Days)
   a model wrapped in a type of your own. Any other model that doesn't take the level answers with an error.
 - `ThinkingOff`, or no level, sends nothing. Models that reason by default still do.
 - Reasoning options of your own in `StreamOptions.ProviderOptions` replace all of this.
+- Claude 5.1 and later reject their earlier thinking once the system prompt, the tools or an earlier message
+  changed. So with adaptive thinking they are always sent `block_binding`, which leaves that thinking out. To
+  get the error instead, set `"blockBinding": map[string]any{"prefixMismatchBehavior": "error"}` in your own
+  `"thinking"` options. `bedrock.Chat` can't send it: use `bedrock.AnthropicChat` for Claude.
 
 To decide yourself what a level means, set `ThinkingOptions`:
 

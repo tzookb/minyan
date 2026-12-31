@@ -145,6 +145,10 @@ If the process died while a tool ran, the saved transcript has a call without a 
 vendors reject. The loop tells the model that the tool was interrupted, so the conversation goes on;
 the transcript itself is not changed.
 
+You can change the system prompt or the tools of a saved conversation. Claude 5.1 and later tie their
+thinking to what came before it, so minyan asks them to leave out the thinking that no longer fits. The
+messages and tool calls stay. [Reasoning](models.md#reasoning) has the details.
+
 A conversation from another tool works the same way:
 
 ```go
