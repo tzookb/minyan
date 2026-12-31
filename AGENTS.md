@@ -67,5 +67,5 @@ failure by returning an error.
 - Works on every vendor by default. What only one vendor can do is opt-in, and its guide says so.
 
 Check your work with `gofmt -l . && go vet ./... && go test -race ./...`. That skips the apps, which are
-modules of their own: run the last two in `apps/chat`, `apps/web` and `apps/desktop/app` as well, since library
+modules of their own: run the last two in `apps/chat`, `apps/web`, `apps/workspace` and `apps/desktop/app` as well, since library
 changes can break them.

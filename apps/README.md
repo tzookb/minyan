@@ -6,8 +6,9 @@ Full apps built on the minyan library at the root of this repo.
 |---|---|---|
 | [`web`](web) | chat in the browser | works |
 | [`desktop`](desktop) | chat in its own window on Mac, Windows and Linux, with any model | works |
+| [`workspace`](workspace) | a page whose views the model writes with OpenUI, on sample real estate data | demo |
 
-[`chat`](chat) is what they share: the page and the chat behind it.
+[`chat`](chat) is what `web` and `desktop` share: the page and the chat behind it.
 
 Mobile apps will get a folder here too.
 

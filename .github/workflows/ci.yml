@@ -25,6 +25,8 @@ jobs:
         working-directory: apps/chat
       - run: go vet ./... && go test -race ./...
         working-directory: apps/web
+      - run: go vet ./... && go test -race ./...
+        working-directory: apps/workspace
       # Its window needs the system's own libraries: the desktop job builds that.
       - run: go vet ./app && go test -race ./app
         working-directory: apps/desktop
@@ -40,7 +42,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: go build ./... && go -C apps/web build -o /dev/null .
+      - run: go build ./... && go -C apps/web build -o /dev/null . && go -C apps/workspace build -o /dev/null .
         env:
           GOOS: ${{ matrix.goos }}
           GOTOOLCHAIN: local

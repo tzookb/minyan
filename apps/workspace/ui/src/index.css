@@ -1,0 +1,161 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+    --font-heading: var(--font-sans);
+    --font-sans: 'Geist Variable', sans-serif;
+    --color-sidebar-ring: var(--sidebar-ring);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar: var(--sidebar);
+    --color-chart-5: var(--chart-5);
+    --color-chart-4: var(--chart-4);
+    --color-chart-3: var(--chart-3);
+    --color-chart-2: var(--chart-2);
+    --color-chart-1: var(--chart-1);
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* Go's own blues on cool slate. Blue is for what is alive or can be acted on, nothing else. */
+:root {
+    --background: #ffffff;
+    --foreground: #13232c;
+    --card: #ffffff;
+    --card-foreground: #13232c;
+    --popover: #ffffff;
+    --popover-foreground: #13232c;
+    --primary: #007d9c;
+    --primary-foreground: #ffffff;
+    --secondary: #eaf0f3;
+    --secondary-foreground: #13232c;
+    --muted: #eef3f5;
+    --muted-foreground: #526876;
+    --accent: #e6eef2;
+    --accent-foreground: #13232c;
+    --destructive: oklch(0.577 0.245 27.325);
+    --border: #d9e3e8;
+    --input: #cbd8df;
+    --ring: #007d9c;
+    --chart-1: var(--primary);
+    --chart-2: oklch(0.556 0 0);
+    --chart-3: oklch(0.439 0 0);
+    --chart-4: oklch(0.371 0 0);
+    --chart-5: oklch(0.269 0 0);
+    --radius: 0.75rem;
+    --sidebar: #edf3f6;
+    --sidebar-foreground: #13232c;
+    --sidebar-primary: #007d9c;
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #dce7ec;
+    --sidebar-accent-foreground: #13232c;
+    --sidebar-border: #d3dfe5;
+    --sidebar-ring: #007d9c;
+}
+
+.dark {
+    --background: #12232c;
+    --foreground: #e6eff3;
+    --card: #1a2f3a;
+    --card-foreground: #e6eff3;
+    --popover: #1a2f3a;
+    --popover-foreground: #e6eff3;
+    --primary: #5dc9e2;
+    --primary-foreground: #0a1f28;
+    --secondary: #223b48;
+    --secondary-foreground: #e6eff3;
+    --muted: #1c323d;
+    --muted-foreground: #95acb9;
+    --accent: #24404d;
+    --accent-foreground: #e6eff3;
+    --destructive: oklch(0.704 0.191 22.216);
+    --border: #26404c;
+    --input: #345463;
+    --ring: #5dc9e2;
+    --chart-1: var(--primary);
+    --chart-2: oklch(0.556 0 0);
+    --chart-3: oklch(0.439 0 0);
+    --chart-4: oklch(0.371 0 0);
+    --chart-5: oklch(0.269 0 0);
+    --sidebar: #0b181f;
+    --sidebar-foreground: #e6eff3;
+    --sidebar-primary: #5dc9e2;
+    --sidebar-primary-foreground: #0a1f28;
+    --sidebar-accent: #1a2f3a;
+    --sidebar-accent-foreground: #e6eff3;
+    --sidebar-border: #1f3641;
+    --sidebar-ring: #5dc9e2;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    }
+  body {
+    @apply bg-background text-foreground;
+    }
+  html {
+    @apply font-sans;
+    }
+}
+
+/* A record whose values changed lights up. There are two names so that it can happen twice in a row. */
+@keyframes changed {
+  from, 35% { background-color: color-mix(in oklab, var(--primary) 26%, transparent); }
+}
+@keyframes changed-again {
+  from, 35% { background-color: color-mix(in oklab, var(--primary) 26%, transparent); }
+}
+.changed { animation: changed 2.2s ease-out; }
+.changed-again { animation: changed-again 2.2s ease-out; }
+
+/* A wave runs down the dots of the mark while the agent works. */
+@keyframes minyan-wave {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.25;
+  }
+}
+.minyan-working circle {
+  animation: minyan-wave 520ms ease-in-out infinite alternate;
+}
+@media (prefers-reduced-motion: reduce) {
+  .minyan-working circle,
+  .changed,
+  .changed-again {
+    animation: none;
+  }
+}

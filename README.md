@@ -119,6 +119,8 @@ This repo also holds complete apps built on the library. They use the same publi
   and MCP tools.
 - [Web chat](apps/web): a chat in the browser, with saved conversations, attached files and
   a model you can change mid-conversation. Run it with `go -C apps/web run .`.
+- [Workspace](apps/workspace): the model writes the page itself, with OpenUI and live data. See it without a key
+  with `go -C apps/workspace run . -demo`.
 
 ## Examples
 
