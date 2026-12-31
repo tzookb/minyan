@@ -24,12 +24,17 @@
 Arguments marked with ? are optional. Sub-components can be inline or referenced; prefer references for better streaming.
 Props typed `ActionExpression` accept one @step, or Action([@steps...]) for several. See the Action section for available steps (@Run, @ToAssistant, @OpenUrl).
 
-View(children: (Metrics | Table | Board | Bars | Note | Actions)[]) — The whole view: two to four components, top to bottom
+View(children: (Metrics | Table | Board | Timeline | Details | Compare | Bars | Breakdown | Split | Note | Actions)[]) — The whole view: two to four components, top to bottom
+Split(children: (Details | Breakdown | Bars | Timeline | Note)[]) — Two small components side by side, that are read together. On a narrow page they are stacked
 Metrics(items: Metric[]) — Two to four key figures in a row
 Metric(label: string, value: number, kind?: "number" | "money") — One key figure. Work it out from a Query, such as @Sum(deals.rows.price) or @Count(tasks.rows)
 Table(data: Records, columns: string[], title?: string) — Records in rows. columns are names of fields
 Board(data: Records, groupBy: string, columns: string[], title?: string) — Cards in a column for each value of a field, such as a pipeline by stage. The first of columns is the title of a card
+Timeline(data: Records, date: string, columns: string[], title?: string) — Records along a line of dates, such as deadlines, with how far each is from today. date is the name of a date field, and the first of columns is the title of an entry. Sort the Query by the date
+Details(data: Records, columns: string[], title?: string) — The fields of one record, such as a deal or a customer: the first that the Query finds. columns are names of fields
+Compare(data: Records, columns: string[], title?: string) — Two to four records side by side, to choose between them: a column for each record and a row for each field. The first of columns names the records. Set a limit in the Query
 Bars(data: Records, label: string, value: string, title?: string) — A bar for each record, to compare one number. label and value are names of fields. Sort the Query by the value
+Breakdown(data: Records, groupBy: string, value?: string, title?: string) — Shares of a whole: records grouped by a field, with the sum of a number for each group, or how many records without value. Such as commission by stage
 Note(text: string) — One or two sentences that point out what matters. Take values in it from a Query, so that it stays true
 Actions(buttons: Button[]) — One to three buttons, at the end of a view
 Button(label: string, action?: ActionExpression) — A likely next step: a label of two to four words that starts with a verb, and an @ToAssistant with what the user would ask

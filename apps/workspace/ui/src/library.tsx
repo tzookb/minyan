@@ -12,7 +12,7 @@ import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table as UITable, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import type { Field, Records, Row, Value } from "@/lib/api"
-import { format, isNumber } from "@/lib/format"
+import { daysFromToday, format, isNumber, relativeDay } from "@/lib/format"
 import { Page, useProblem } from "@/lib/page"
 
 // The components that the model can use, and all it knows about them: the names, props and
@@ -187,7 +187,7 @@ const Bars = defineComponent({
             className="aspect-auto w-full"
             style={{ height: props.data.rows.length * 38 + 8 }}
           >
-            <BarChart data={props.data.rows} layout="vertical" margin={{ left: 0, right: value.kind === "money" ? 76 : 36 }}>
+            <BarChart data={props.data.rows} layout="vertical" margin={{ left: 0, right: value.kind === "money" ? 84 : 36 }}>
               <XAxis type="number" hide domain={[0, "dataMax"]} />
               <YAxis type="category" dataKey={label.name} width={144} tickLine={false} axisLine={false} tick={{ fontSize: 13, fill: "var(--muted-foreground)" }} />
               <ChartTooltip cursor={false} content={<ChartTooltipContent hideIndicator />} />
@@ -216,6 +216,193 @@ const Bars = defineComponent({
     )
   },
 })
+
+const Breakdown = defineComponent({
+  name: "Breakdown",
+  description: "Shares of a whole: records grouped by a field, with the sum of a number for each group, or how many records without value. Such as commission by stage",
+  props: z.object({ data: records, groupBy: z.string(), value: z.string().optional(), title: z.string().optional() }),
+  component: function Breakdown({ props: { data, groupBy, value: name, title } }) {
+    const fields = useFields("Breakdown", data, name ? [groupBy, name] : [groupBy])
+    const [group, value] = fields ?? []
+    useProblem(value && !isNumber(value.kind) ? `Breakdown: ${value.name} is not a number` : "")
+    if (!fields || data.rows.length === 0) return <Nothing title={title} loading={!fields} />
+    const groups = [...Map.groupBy(data.rows as Row[], (r) => format(r[group.name], group.kind))]
+      .map(([label, rows]) => ({ label, sum: value ? rows.reduce((sum, r) => sum + Number(r[value.name]), 0) : rows.length }))
+      .sort((a, b) => b.sum - a.sum)
+    const total = groups.reduce((sum, g) => sum + g.sum, 0)
+    const what = `${value?.label ?? "Records"} by ${group.label.toLowerCase()}`
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>{title ?? what}</CardTitle>
+          {title && title !== what && <CardDescription>{what}</CardDescription>}
+        </CardHeader>
+        <CardContent>
+          <ul className="grid gap-4">
+            {groups.map(({ label, sum }) => {
+              const share = total > 0 ? (sum / total) * 100 : 0
+              return (
+                <li key={label} className="grid gap-1.5">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span>{label}</span>
+                    <span className="font-medium tabular-nums">
+                      {format(sum, value?.kind ?? "number")}
+                      <span className="ml-2 inline-block w-9 text-right font-normal text-muted-foreground">{Math.round(share)}%</span>
+                    </span>
+                  </div>
+                  <div className="h-2 overflow-hidden rounded-full bg-primary/15" aria-hidden>
+                    <div className="h-full rounded-full bg-primary transition-[width] duration-500 motion-reduce:transition-none" style={{ width: `${share}%` }} />
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </CardContent>
+      </Card>
+    )
+  },
+})
+
+const Timeline = defineComponent({
+  name: "Timeline",
+  description: "Records along a line of dates, such as deadlines, with how far each is from today. date is the name of a date field, and the first of columns is the title of an entry. Sort the Query by the date",
+  props: z.object({ data: records, date: z.string(), columns: z.array(z.string()), title: z.string().optional() }),
+  component: function Timeline({ props: { data, date: name, columns: names, title } }) {
+    const fields = useFields("Timeline", data, [name, ...(names ?? [])])
+    const [date, ...columns] = fields ?? []
+    useProblem(date && date.kind !== "date" ? `Timeline: ${date.name} is not a date` : "")
+    if (!fields || columns.length === 0 || data.rows.length === 0) return <Nothing title={title} loading={!fields} />
+    return (
+      <Card>
+        {title && (
+          <CardHeader>
+            <CardTitle>{title}</CardTitle>
+          </CardHeader>
+        )}
+        <CardContent>
+          <ol>
+            {data.rows.map((r: Row) => (
+              <Entry key={r.id} row={r} date={date} columns={columns} />
+            ))}
+          </ol>
+        </CardContent>
+      </Card>
+    )
+  },
+})
+
+function Entry({ row, date, columns }: { row: Row; date: Field; columns: Field[] }) {
+  const [title, ...rest] = columns
+  const today = daysFromToday(row[date.name]) === 0
+  return (
+    <li className={cn("group flex gap-3 rounded-lg", useChanged(row, [date, ...columns]))}>
+      <div className="w-20 shrink-0 text-right tabular-nums">
+        <div className="font-medium">{format(row[date.name], "date")}</div>
+        <div className={cn("text-xs", today ? "font-medium text-primary" : "text-muted-foreground")}>{relativeDay(row[date.name])}</div>
+      </div>
+      <div className="flex flex-col items-center" aria-hidden>
+        <span className={cn("mt-1.5 size-2.5 shrink-0 rounded-full border-2", today ? "border-primary bg-primary" : "border-muted-foreground")} />
+        <span className="mt-1.5 w-px grow bg-border group-last:hidden" />
+      </div>
+      <div className="min-w-0 grow pb-6 group-last:pb-0">
+        <div className="font-medium">{format(row[title.name], title.kind)}</div>
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground tabular-nums">
+          {rest.map((c) => (
+            <Cell key={c.name} value={row[c.name]} kind={c.kind} />
+          ))}
+        </div>
+      </div>
+    </li>
+  )
+}
+
+const Details = defineComponent({
+  name: "Details",
+  description: "The fields of one record, such as a deal or a customer: the first that the Query finds. columns are names of fields",
+  props: z.object({ data: records, columns: z.array(z.string()), title: z.string().optional() }),
+  component: function Details({ props: { data, columns: names, title } }) {
+    const columns = useFields("Details", data, names)
+    if (!columns || data.rows.length === 0) return <Nothing title={title} loading={!columns} />
+    return <Facts key={data.rows[0].id} row={data.rows[0]} columns={columns} title={title} />
+  },
+})
+
+function Facts({ row, columns, title }: { row: Row; columns: Field[]; title?: string }) {
+  return (
+    <Card className={useChanged(row, columns)}>
+      {title && (
+        <CardHeader>
+          <CardTitle>{title}</CardTitle>
+        </CardHeader>
+      )}
+      <CardContent>
+        <dl className="grid grid-cols-[repeat(auto-fit,minmax(7rem,1fr))] gap-x-6 gap-y-4">
+          {columns.map((c) => (
+            <div key={c.name} className="grid content-start justify-items-start gap-1">
+              <dt className="text-muted-foreground">{c.label}</dt>
+              <dd className="font-medium tabular-nums">
+                <Cell value={row[c.name]} kind={c.kind} />
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </CardContent>
+    </Card>
+  )
+}
+
+const Compare = defineComponent({
+  name: "Compare",
+  description: "Two to four records side by side, to choose between them: a column for each record and a row for each field. The first of columns names the records. Set a limit in the Query",
+  props: z.object({ data: records, columns: z.array(z.string()), title: z.string().optional() }),
+  component: function Compare({ props: { data, columns: names, title } }) {
+    const columns = useFields("Compare", data, names)
+    if (!columns || columns.length === 0 || data.rows.length === 0) return <Nothing title={title} loading={!columns} />
+    const [name, ...rest] = columns
+    const rows = data.rows as Row[]
+    return (
+      <Card className="gap-2 py-0">
+        {title && (
+          <CardHeader className="pt-4">
+            <CardTitle>{title}</CardTitle>
+          </CardHeader>
+        )}
+        <UITable>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead className="pl-4 text-muted-foreground">{name.label}</TableHead>
+              {rows.map((r) => (
+                <TableHead key={r.id} scope="col" className="min-w-32 whitespace-normal last:pr-4">
+                  {format(r[name.name], name.kind)}
+                </TableHead>
+              ))}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rest.map((c) => (
+              <TableRow key={c.name}>
+                <TableHead scope="row" className="pl-4 font-normal text-muted-foreground">
+                  {c.label}
+                </TableHead>
+                {rows.map((r) => (
+                  <Compared key={r.id} row={r} column={c} />
+                ))}
+              </TableRow>
+            ))}
+          </TableBody>
+        </UITable>
+      </Card>
+    )
+  },
+})
+
+function Compared({ row, column }: { row: Row; column: Field }) {
+  return (
+    <TableCell className={cn("py-3 whitespace-normal tabular-nums last:pr-4", useChanged(row, [column]))}>
+      <Cell value={row[column.name]} kind={column.kind} />
+    </TableCell>
+  )
+}
 
 const Note = defineComponent({
   name: "Note",
@@ -256,10 +443,28 @@ const Actions = defineComponent({
   component: ({ props, renderNode }) => <div className="flex flex-wrap gap-2">{renderNode(props.buttons)}</div>,
 })
 
+const Split = defineComponent({
+  name: "Split",
+  description: "Two small components side by side, that are read together. On a narrow page they are stacked",
+  props: z.object({ children: z.array(z.union([Details.ref, Breakdown.ref, Bars.ref, Timeline.ref, Note.ref])) }),
+  component: ({ props, renderNode }) => (
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(20rem,100%),1fr))] items-start gap-4">
+      {props.children.map(
+        (child, i) =>
+          child && (
+            <div key={i} className="min-w-0">
+              {renderNode(child)}
+            </div>
+          )
+      )}
+    </div>
+  ),
+})
+
 const View = defineComponent({
   name: "View",
   description: "The whole view: two to four components, top to bottom",
-  props: z.object({ children: z.array(z.union([Metrics.ref, Table.ref, Board.ref, Bars.ref, Note.ref, Actions.ref])) }),
+  props: z.object({ children: z.array(z.union([Metrics.ref, Table.ref, Board.ref, Timeline.ref, Details.ref, Compare.ref, Bars.ref, Breakdown.ref, Split.ref, Note.ref, Actions.ref])) }),
   component: ({ props, renderNode }) => (
     <div className="grid gap-4">
       {props.children.map(
@@ -276,7 +481,7 @@ const View = defineComponent({
 
 export const library = createLibrary({
   root: "View",
-  components: [View, Metrics, Metric, Table, Board, Bars, Note, Actions, Button],
+  components: [View, Split, Metrics, Metric, Table, Board, Timeline, Details, Compare, Bars, Breakdown, Note, Actions, Button],
 })
 
 // useFields finds the fields with these names, or returns null while the data is not there. A name that

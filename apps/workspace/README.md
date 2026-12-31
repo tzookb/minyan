@@ -1,7 +1,8 @@
 # minyan workspace
 
 A workspace for a real estate agent whose screens are written by the model. Ask "Show my waterfront
-buyers by budget" and it writes that view while you watch, from tables, boards, charts and buttons.
+buyers by budget" and it writes that view while you watch, from tables, boards, timelines, comparisons,
+charts and buttons.
 
 ```sh
 cd apps/workspace

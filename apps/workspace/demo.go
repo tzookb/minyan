@@ -31,7 +31,7 @@ type demoReply struct {
 // demoReplies are written by hand, once. Without -demo there is nothing like this: the model writes the
 // program of each view while you wait. The rest of the app can't tell the difference.
 var demoReplies = map[string]demoReply{
-	askBusiness: {"show_view", showArgs{"business", "My business", `root = View([figures, pipeline, sitting, next])
+	askBusiness: {"show_view", showArgs{"business", "My business", `root = View([figures, pipeline, both, next])
 figures = Metrics([commission, closing, due])
 commission = Metric("Commission under contract", @Sum(deals.rows.commission), "money")
 closing = Metric("Deals closing", @Count(deals.rows))
@@ -40,6 +40,8 @@ deals = Query("find_records", {source: "deals"}, {fields: [], rows: []})
 tasks = Query("find_records", {source: "tasks", where: [{field: "due", op: "lte", value: "today"}, {field: "status", op: "eq", value: "Open"}]}, {fields: [], rows: []})
 pipeline = Board(customers, "stage", ["name", "looking_for", "budget"], "Pipeline")
 customers = Query("find_records", {source: "customers"}, {fields: [], rows: []})
+both = Split([budgets, sitting])
+budgets = Breakdown(customers, "stage", "budget", "Where the budgets are")
 sitting = Bars(listings, "address", "days_on_market", "Listings that are sitting")
 listings = Query("find_records", {source: "listings", sort_by: "days_on_market", desc: true, limit: 4}, {fields: [], rows: []})
 next = Actions([buyers])
@@ -59,14 +61,11 @@ raise = Button("Raise the Halls to $2.6M", @ToAssistant("` + askBudget + `"))
 	askBudget: {"update_record", updateArgs{"customers", "halls", "budget", "2600000"},
 		"Saved. Every view with their budget in it has changed too."},
 
-	askDue: {"show_view", showArgs{"timeline", "What's due", `root = View([figures, timeline, next])
-figures = Metrics([price, commission, open])
-price = Metric("Price", @Sum(deal.rows.price), "money")
-commission = Metric("Your commission", @Sum(deal.rows.commission), "money")
-open = Metric("Open tasks", @Count(@Filter(tasks.rows, "status", "==", "Open")))
+	askDue: {"show_view", showArgs{"timeline", "What's due", `root = View([facts, timeline, next])
+facts = Details(deal, ["buyer", "stage", "price", "commission", "closes"], "The deal")
 deal = Query("find_records", {source: "deals"}, {fields: [], rows: []})
 tasks = Query("find_records", {source: "tasks", sort_by: "due"}, {fields: [], rows: []})
-timeline = Table(tasks, ["due", "task", "status"], "Timeline")
+timeline = Timeline(tasks, "due", ["task", "status"], "Timeline")
 next = Actions([received])
 received = Button("Mark deposit received", @ToAssistant("` + askDeposit + `"))
 `}, "The deposit is due today, so check with escrow first. The HOA approval date is next."},
@@ -75,8 +74,8 @@ received = Button("Mark deposit received", @ToAssistant("` + askDeposit + `"))
 		"Marked as done. The HOA approval date is next, due tomorrow."},
 
 	askHomes: {"show_view", showArgs{"homes", "Homes for the Halls", `root = View([fits, prices, tip])
-fits = Table(homes, ["address", "city", "price", "dock_depth_ft", "condition"], "In budget, dock of 6 ft or more")
-homes = Query("find_records", {source: "listings", where: [{field: "price", op: "lte", value: "1800000"}, {field: "dock_depth_ft", op: "gte", value: "6"}], sort_by: "dock_depth_ft", desc: true}, {fields: [], rows: []})
+fits = Compare(homes, ["address", "city", "price", "dock_depth_ft", "condition"], "In budget, dock of 6 ft or more")
+homes = Query("find_records", {source: "listings", where: [{field: "price", op: "lte", value: "1800000"}, {field: "dock_depth_ft", op: "gte", value: "6"}], sort_by: "dock_depth_ft", desc: true, limit: 4}, {fields: [], rows: []})
 prices = Bars(all, "address", "price", "Price")
 all = Query("find_records", {source: "listings", sort_by: "price"}, {fields: [], rows: []})
 tip = Note("5 Osprey Ln has the deepest dock, but is above their budget.")
