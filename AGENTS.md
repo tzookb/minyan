@@ -12,7 +12,9 @@ import "github.com/tzookb/minyan"
 weather := minyan.NewTool("get_weather", "Current weather for a city",
     func(ctx context.Context, a WeatherArgs) (string, error) { return "Sunny in " + a.City, nil })
 
-a := minyan.New(minyan.Options{Model: model, SystemPrompt: "...", Tools: []minyan.Tool{weather}})
+support := minyan.Define(model).System("...").Tools(weather).Temperature(0.2)  // a value; methods return a new one
+a := support.New()                                               // one agent per conversation
+a = minyan.New(minyan.Options{Model: model, SystemPrompt: "...", Tools: []minyan.Tool{weather}}) // the same as a struct
 a.Subscribe(func(e minyan.Event) { fmt.Print(e.TextDelta()) })  // stream the reply
 
 reply, err := a.Prompt(ctx, "Umbrella today?")                  // blocks until the run ends
@@ -22,6 +24,8 @@ reply, err = a.Send(ctx, msgs...)                               // messages you 
 trip, err := minyan.PromptAs[Trip](ctx, a, "Plan a weekend")     // the answer as a Go struct
 a.Steer("Celsius, please"); a.FollowUp("And tomorrow?")         // while a run is in flight
 minyan.LoopConfig{MaxTurns: 20}                                 // Options.Loop; past it, Prompt returns ErrMaxTurns
+refund = refund.RequireApproval()                               // the run stops with ErrNeedsApproval
+reply, err = a.Resume(ctx, minyan.Approve(a.PendingApprovals()[0].ID)) // also on an agent loaded from saved messages
 a.Messages()                                                    // the transcript; saves as JSON
 ```
 
@@ -33,7 +37,9 @@ failure by returning an error.
 | File | Holds |
 |---|---|
 | `agent.go` | `Agent`: transcript, queues, `Prompt`, `Stream`, `Send`, `Continue` |
-| `errors.go` | every error an app can check for, except `OutputError` and `ErrNothingToCompact` |
+| `definition.go` | `Define`: the same settings as `Options`, chained |
+| `approval.go` | tool calls that wait for a person: `PendingApprovals`, `Resume` |
+| `errors.go` | every error an app can check for, except `OutputError`, `ErrNothingToCompact` and those of approvals |
 | `loop.go` | `RunLoop`: turns and the hooks around them |
 | `toolcalls.go` | runs the tool calls of a reply: arguments, hooks, parallel or in order |
 | `types.go` | `Message`, `Tool`, `Event`, `LoopConfig` and the hook types |
@@ -58,6 +64,7 @@ failure by returning an error.
 - The JSON form of `Message`, `Part` and `Event` is saved to disk by apps. Don't change it.
 - Keep requests byte-stable between turns. Anything that reorders tools or rewrites earlier
   messages throws away the prompt cache.
+- A new setting in `Options` or `LoopConfig` that many apps need gets a method on `Definition`.
 - Hooks and subscribers run without the agent's lock held.
 - Tests script the model with `LoopConfig.Stream`, so they need no API key.
 - A reply that is not complete must end as a `RunError`, never as a finished answer. `errors_test.go`

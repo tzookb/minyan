@@ -2,7 +2,6 @@ package minyan
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
@@ -100,14 +99,8 @@ func compactionData(m Message) (CompactionData, bool) {
 	if !isCompaction(m) {
 		return CompactionData{}, false
 	}
-	d, ok := m.Data.(CompactionData)
-	if !ok {
-		b, err := json.Marshal(m.Data)
-		if err != nil || json.Unmarshal(b, &d) != nil {
-			return CompactionData{}, false
-		}
-	}
-	return d, d.Summary != ""
+	d, ok := customData[CompactionData](m)
+	return d, ok && d.Summary != ""
 }
 
 // LoadRecent reads a saved conversation from its newest message back, only as far as the model needs,

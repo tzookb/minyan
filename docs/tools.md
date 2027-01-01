@@ -69,6 +69,57 @@ Don't make the user ID a tool argument: the model writes the arguments, so it co
 using someone else's ID. For things the whole app shares, such as a database, see
 [`tool-deps`](../examples/tool-deps). Runnable version: [`tool-context`](../examples/tool-context).
 
+## Approvals
+
+Some calls should not run before a person has said yes. Mark the tool:
+
+```go
+deleteFile = deleteFile.RequireApproval()                 // every call
+refund = minyan.RequireApprovalWhen(refund,               // or some of them
+    func(ctx context.Context, a RefundArgs) bool { return a.Amount > 100 })
+```
+
+When the model calls it, the run ends with `ErrNeedsApproval`. `PendingApprovals` lists the calls, and
+`Resume` goes on with one decision for each:
+
+```go
+reply, err := a.Prompt(ctx, "Refund order 1042")
+if errors.Is(err, minyan.ErrNeedsApproval) {
+    for _, call := range a.PendingApprovals() {
+        fmt.Println(call.ID, call.Name, string(call.Arguments)) // show it to the person
+    }
+}
+
+reply, err = a.Resume(ctx, minyan.Approve(id))
+reply, err = a.Resume(ctx, minyan.ApproveWith(id, RefundArgs{OrderID: "1042", Amount: 50})) // with changes
+reply, err = a.Resume(ctx, minyan.Deny(id, "It is past the 30 days")) // the model gets the reason
+```
+
+- **Later, or elsewhere.** What waits is part of the transcript. Save `a.Messages()`, and when the person
+  answers, in another request or after a restart, make an agent from it and call `Resume`.
+- **Other calls.** Calls of the same reply that need no approval run right away. With
+  `ExecutionMode: minyan.Sequential` those after a waiting one don't run, and the model is told.
+- **What runs.** An approved call runs with exactly the arguments that were shown, after your
+  `BeforeToolCall` hooks. Changed arguments are checked against the schema and go through the hooks again,
+  and the model is told about them.
+- **Not everyone may approve.** An approval doesn't check who gave it. Check in your app, and in the tool,
+  that this user may do this.
+- **Meanwhile.** `Prompt` and `Continue` return `ErrNeedsApproval` until `Resume`. When the user writes
+  something else instead, call `a.Steer(text)` and then `Resume` with `Deny`.
+- **Once.** The decision joins the transcript before the tools run. If the app dies while one runs, nobody
+  is asked again; `a.Continue` tells the model that it was interrupted. That needs the message saved as it
+  arrives, on `message_end`. Two agents loaded from the same messages would both run the call, so let one
+  request at a time work on a conversation.
+- **Mismatch.** `Resume` returns `ErrApprovalMismatch`, and runs nothing, when a decision is missing or is
+  for another call, or when changed arguments don't fit.
+- **Streaming and structs.** `ResumeStream` and `ResumeAs` are to `Stream` and `PromptAs` what `Resume` is to
+  `Prompt`.
+- **Sub-agents** can't ask: [`plugins/subagents`](hooks-and-plugins.md#pluginssubagents-sub-agents-in-the-background)
+  denies their calls that need approval.
+
+To keep the run open and ask on the spot, as in a terminal, a `BeforeToolCall` hook is simpler: see the
+[`Approval`](../examples/plugin/approval.go) plugin. Runnable version: [`examples/approvals`](../examples/approvals).
+
 ## Deferred tools
 
 With many tools, their definitions fill the context and the model picks worse. Set

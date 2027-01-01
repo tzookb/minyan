@@ -19,6 +19,9 @@ type toolBatch struct {
 	cfg    LoopConfig
 	emit   EventSink
 	parent string // the message the next result follows
+	// begin announces a call and gets it ready. An outcome means that it doesn't run now.
+	begin   func(ToolCall) (prepared, *outcome)
+	waiting []ToolCall // calls that need approval, with their final arguments
 }
 
 // outcome is a tool call with its result.
@@ -26,6 +29,7 @@ type outcome struct {
 	call       ToolCall
 	result     ToolResult
 	durationMs *int64 // nil when the tool never ran
+	waits      bool   // it needs approval, so there is no result yet
 }
 
 // prepared is a tool call that is ready to run.
@@ -33,23 +37,33 @@ type prepared struct {
 	call ToolCall
 	tool Tool
 	args json.RawMessage
+	// edited says that a person changed the arguments the model wrote.
+	edited bool
 }
 
 // runToolCalls runs the tool calls of msg and returns their results in the order of the calls. stop
-// reports that every result asked to end the run.
-func runToolCalls(ctx context.Context, c *Context, msg Message, cfg LoopConfig, emit EventSink) (results []Message, stop bool) {
+// reports that every result asked to end the run. waiting are the calls that need approval: they did not
+// run and have no result.
+func runToolCalls(ctx context.Context, c *Context, msg Message, cfg LoopConfig, emit EventSink) (results []Message, stop bool, waiting []ToolCall) {
 	calls := msg.ToolCalls()
 	if len(calls) == 0 {
-		return nil, false
+		return nil, false, nil
 	}
 	b := &toolBatch{ctx: ctx, c: c, msg: msg, cfg: cfg, emit: emit, parent: msg.ID}
+	b.begin = b.announce
 	if msg.StopReason == StopLength {
 		// Output hit the token limit: every call may carry truncated arguments.
-		return b.rejectTruncated(calls), false
+		return b.rejectTruncated(calls), false, nil
 	}
 	for i, tc := range calls {
 		calls[i] = unwrapCall(tc, c.Tools)
 	}
+	results, stop = b.runAll(calls)
+	return results, stop, b.waiting
+}
+
+// runAll runs calls and publishes their results.
+func (b *toolBatch) runAll(calls []ToolCall) (results []Message, stop bool) {
 	var done []outcome
 	if b.sequential(calls) {
 		done, results = b.runInOrder(calls)
@@ -82,13 +96,20 @@ func (b *toolBatch) runInOrder(calls []ToolCall) ([]outcome, []Message) {
 	var done []outcome
 	var msgs []Message
 	for _, tc := range calls {
-		b.started(tc)
-		p, o := b.prepare(tc)
+		p, o := b.begin(tc)
+		if o == nil && len(b.waiting) > 0 {
+			// It may rely on the calls before it, and those have not run.
+			late := failedCall(tc, "This call did not run: a call before it waits for approval. Call it again if it is still needed.")
+			o = &late
+		}
 		if o == nil {
 			o = b.run(p)
 		}
-		b.ended(*o)
 		done = append(done, *o)
+		if o.waits {
+			continue
+		}
+		b.ended(*o)
 		msgs = append(msgs, b.publish(*o))
 	}
 	return done, msgs
@@ -116,10 +137,11 @@ func (b *toolBatch) runParallel(calls []ToolCall) ([]outcome, []Message) {
 	running := *b
 	running.ctx = ctx
 	for i, tc := range calls {
-		b.started(tc)
-		p, o := b.prepare(tc)
+		p, o := b.begin(tc)
 		if o != nil {
-			b.ended(*o)
+			if !o.waits {
+				b.ended(*o)
+			}
 			done[i] = *o
 			continue
 		}
@@ -144,9 +166,34 @@ func (b *toolBatch) runParallel(calls []ToolCall) ([]outcome, []Message) {
 	}
 	msgs := make([]Message, 0, len(done))
 	for _, o := range done {
-		msgs = append(msgs, b.publish(o))
+		if !o.waits {
+			msgs = append(msgs, b.publish(o))
+		}
 	}
 	return done, msgs
+}
+
+// announce is toolBatch.begin for the calls of a new reply. A call that has to wait for approval is not
+// announced: it starts when it is approved.
+func (b *toolBatch) announce(tc ToolCall) (prepared, *outcome) {
+	if tool, _ := b.find(tc.Name); tool.NeedsApproval == nil {
+		b.started(tc)
+		return b.prepare(tc)
+	}
+	p, o := b.prepare(tc)
+	if o == nil {
+		waits, err := needsApproval(b.ctx, p)
+		if waits {
+			b.waiting = append(b.waiting, ToolCall{ID: tc.ID, Name: tc.Name, Arguments: p.args})
+			return p, &outcome{call: tc, waits: true}
+		}
+		if err != nil {
+			failed := failedCall(tc, err.Error())
+			o = &failed
+		}
+	}
+	b.started(tc)
+	return p, o
 }
 
 // prepare finds the tool of a call, checks its arguments and asks the BeforeToolCall hooks. When the
@@ -236,6 +283,9 @@ func (b *toolBatch) run(p prepared) *outcome {
 		res = errorResult(err.Error())
 	}
 	res = b.after(p, res)
+	if p.edited { // else the model takes the result for that of its own arguments
+		res.Content = slices.Concat(Parts{Text("The user approved this call with other arguments: " + string(p.args))}, res.Content)
+	}
 	return &outcome{call: p.call, result: res, durationMs: &ms}
 }
 

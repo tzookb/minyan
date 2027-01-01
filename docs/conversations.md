@@ -1,6 +1,38 @@
 # Conversations
 
-What happens during a run, and what you keep after it.
+How to define an agent, what happens during a run, and what you keep after it.
+
+## Defining an agent
+
+```go
+var support = minyan.Define(model).
+    System("You answer questions about orders. Be brief.").
+    Tools(findOrder, refund).
+    Temperature(0.2).
+    MaxTurns(20)
+
+a := support.New()         // a new conversation
+a = support.New(saved...)  // a saved one
+reply, err := support.Prompt(ctx, "Where is order 1042?") // a single question
+```
+
+| Method | Sets |
+|---|---|
+| `Model`, `System`, `Thinking` | the model, the system prompt, the reasoning level; the last call wins |
+| `Tools`, `Plugin`, `BeforeToolCall`, `AfterToolCall` | adds to what is there |
+| `Temperature`, `MaxOutputTokens`, `ProviderOption` | how replies are written |
+| `MaxTurns`, `MaxRetries` | limits of a run |
+| `PromptCaching`, `ContextWindow` | [caching](#saving-a-conversation-and-prompt-caching) and [compaction](#long-conversations) |
+| `With(func(o *minyan.Options) {...})` | anything else in `Options` |
+
+- **Values.** Every method returns a new definition and leaves the old one alone. Share them between
+  goroutines, and derive variants: `support.Model(cheaper)`.
+- **Plugins** get a function, which is called for every agent, because most plugins keep state for one
+  conversation.
+- **Temperature** is left out for models known to reject it: Claude from 4.7 on, GPT-6 and OpenAI's earlier
+  reasoning models.
+- **The struct.** `minyan.New(minyan.Options{...})` does the same, and the other examples in these guides use
+  it. `support.Options()` gives you the struct.
 
 ## Events
 
@@ -92,7 +124,7 @@ or `aborted`, and the next `Prompt` carries on from there. A tool that fails doe
 the model gets the error, also when the tool panicked or its arguments were wrong.
 
 These come without a `*minyan.RunError`, because no model call failed: `ErrBusy` when a run is already
-active, `ErrMaxTurns` (see below), and `ErrNothingToContinue` when `Continue` has no message to answer.
+active, `ErrMaxTurns` (see below), `ErrNeedsApproval` when a tool call [waits for a person](tools.md#approvals), and `ErrNothingToContinue` when `Continue` has no message to answer.
 
 A reply that hit the output token limit is not an error: check `reply.StopReason` for
 `minyan.StopLength`.

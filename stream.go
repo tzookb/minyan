@@ -34,8 +34,10 @@ const (
 // StreamOptions are passed through to the stream function.
 type StreamOptions struct {
 	MaxOutputTokens int
-	Temperature     *float64
-	MaxRetries      int
+	// Temperature is left out for models known to reject it: Claude from 4.7 on, GPT-6 and OpenAI's
+	// earlier reasoning models.
+	Temperature *float64
+	MaxRetries  int
 	// ProviderOptions are sent as-is (for example {"thinking": {...}} for Anthropic or
 	// {"reasoning_effort": "high"} for OpenAI).
 	ProviderOptions map[string]any
@@ -109,6 +111,9 @@ func (r *replyReader) stream(ctx context.Context, model Model, req StreamRequest
 	}
 	if err := checkAttachments(model, req.Messages); err != nil {
 		return err
+	}
+	if !takesTemperature(model.ModelID()) {
+		req.Options.Temperature = nil
 	}
 	called := model // model itself still says which vendor it is
 	if len(req.OutputSchema) > 0 {

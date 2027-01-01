@@ -177,3 +177,52 @@ func ExampleErrMaxTurns() {
 	}
 	_ = ask
 }
+
+func ExampleDefine() {
+	weather := minyan.NewTool("get_weather", "Current weather for a city",
+		func(_ context.Context, a WeatherArgs) (string, error) { return "Sunny in " + a.City, nil })
+
+	assistant := minyan.Define(anthropic.Chat("claude-opus-5-6")).
+		System("Be brief.").
+		Tools(weather).
+		MaxTurns(10).
+		With(func(o *minyan.Options) { o.Loop.Stream = script }) // stands in for the model
+
+	reply, err := assistant.Prompt(context.Background(), "Do I need an umbrella in Lisbon?")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(reply.Text())
+	// Output: Sunny in Lisbon
+}
+
+// The run stops for a person, and goes on with their decision.
+func ExampleAgent_Resume() {
+	weather := minyan.NewTool("get_weather", "Current weather for a city",
+		func(_ context.Context, a WeatherArgs) (string, error) { return "Sunny in " + a.City, nil })
+	assistant := minyan.Define(anthropic.Chat("claude-opus-5-6")).
+		Tools(weather.RequireApproval()).
+		With(func(o *minyan.Options) { o.Loop.Stream = script })
+
+	a := assistant.New()
+	_, err := a.Prompt(context.Background(), "Do I need an umbrella in Lisbon?")
+	if !errors.Is(err, minyan.ErrNeedsApproval) {
+		fmt.Println(err)
+		return
+	}
+	saved := a.Messages() // the decision can take days
+
+	a = assistant.New(saved...)
+	call := a.PendingApprovals()[0]
+	fmt.Println(call.Name, string(call.Arguments))
+	reply, err := a.Resume(context.Background(), minyan.Approve(call.ID))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(reply.Text())
+	// Output:
+	// get_weather {"city":"Lisbon"}
+	// Sunny in Lisbon
+}

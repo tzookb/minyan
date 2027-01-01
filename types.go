@@ -1,10 +1,10 @@
 // Package minyan builds AI agents: a model, a loop that runs its tools, and hooks for everything in between.
 //
-//	a := minyan.New(minyan.Options{Model: model, Tools: []minyan.Tool{weather}})
+//	a := minyan.Define(model).System("Be brief.").Tools(weather).New()
 //	reply, err := a.Prompt(ctx, "Do I need an umbrella in Lisbon?")
 //	fmt.Println(reply.Text())
 //
-// Start with New, Agent.Prompt and NewTool. Agent.Subscribe shows a run as it happens, LoopConfig
+// Start with Define, Agent.Prompt and NewTool. New takes the same settings as a struct. Agent.Subscribe shows a run as it happens, LoopConfig
 // and Plugin change what it does. Agent keeps the transcript for you; RunLoop is the bare loop.
 //
 // The LLM layer is goai, so any goai provider supplies the Model.
@@ -34,7 +34,7 @@ const (
 	RoleToolResult Role = "toolResult"
 	// RoleCustom marks app-defined messages (notifications, artifacts, ...). ConvertToLLM decides
 	// whether and how they reach the model; the default converter drops them. The loop adds one
-	// itself for each compaction, see CompactionType.
+	// itself for each compaction, see CompactionType, and for approvals, see ApprovalRequestType.
 	RoleCustom Role = "custom"
 )
 
@@ -189,6 +189,10 @@ type Tool struct {
 	Deferred bool
 	// ExecutionMode overrides the loop's mode for this tool. Empty uses the loop default.
 	ExecutionMode ExecutionMode
+	// NeedsApproval decides, by the arguments of a call, whether a person has to approve it first. The
+	// run then ends with ErrNeedsApproval, and Agent.Resume goes on. It is asked after the
+	// BeforeToolCall hooks. Nil never asks. RequireApproval and RequireApprovalWhen set it.
+	NeedsApproval func(ctx context.Context, args json.RawMessage) bool
 	// PromptSnippet and PromptGuidelines are optional text for the system prompt. The loop never
 	// adds them itself; prompt.Build uses them when you pass the tool in prompt.Options.Tools.
 	PromptSnippet    string
@@ -348,7 +352,8 @@ type LoopConfig struct {
 	WrapToolCall func(next ToolCallFn) ToolCallFn
 
 	// FinishTurn hooks all run, in order; none is skipped. TurnEnd from any hook wins, then
-	// TurnContinue. Each hook sees the decision so far in TurnContext.Decision.
+	// TurnContinue. Each hook sees the decision so far in TurnContext.Decision. A turn with calls that
+	// need approval is only finished when Resume has run them.
 	FinishTurn []FinishTurnHook
 	// PrepareNextTurn hooks run in order. A later hook sees the Context an earlier one set.
 	// Messages from all hooks are joined; for Context, Model and ThinkingLevel the later one wins.
