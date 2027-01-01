@@ -186,3 +186,17 @@ func thinkingBudget(l ThinkingLevel) int {
 		return 8192
 	}
 }
+
+var fixedTemperature = regexp.MustCompile(`^(gpt-6|gpt-5$|gpt-5-|o[134]($|-))`)
+
+// takesTemperature reports whether a model accepts a temperature, as far as known here. The others answer
+// a request that has one with an error.
+func takesTemperature(id string) bool {
+	id = strings.ToLower(id)
+	id = id[strings.LastIndex(id, "/")+1:]
+	major, minor := claudeNumber(id)
+	if major > 4 || major == 4 && minor >= 7 {
+		return false
+	}
+	return !fixedTemperature.MatchString(id) || strings.Contains(id, "-chat")
+}

@@ -151,11 +151,12 @@ func (a *Agent) ClearQueues() {
 }
 
 // HasQueuedMessages reports whether steering or follow-up messages are waiting. Check it after a
-// run: a message can arrive just as the run ends. Continue then answers it.
+// run: a message can arrive just as the run ends. Continue then answers it. While a tool call needs
+// approval it reports false: the messages wait for Resume, which takes them.
 func (a *Agent) HasQueuedMessages() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return len(a.steering.items) > 0 || len(a.followUp.items) > 0
+	return (len(a.steering.items) > 0 || len(a.followUp.items) > 0) && len(PendingApprovals(a.ctx.Messages)) == 0
 }
 
 // Abort cancels the active run, if any.
@@ -268,19 +269,26 @@ func (a *Agent) Reset() {
 // until the run ends. It returns the last thing the assistant said.
 //
 // The error is a *RunError when the model call failed or the run was aborted; the reply then holds
-// what had arrived. It is ErrMaxTurns when LoopConfig.MaxTurns cut the run short. A tool that fails
-// is not an error: the model sees it and goes on. Use a goroutine plus Steer, FollowUp and Abort for
-// interactive use.
+// what had arrived. It is ErrMaxTurns when LoopConfig.MaxTurns cut the run short, and ErrNeedsApproval
+// when a tool call waits for a person. A tool that fails is not an error: the model sees it and goes
+// on. Use a goroutine plus Steer, FollowUp and Abort for interactive use.
 func (a *Agent) Prompt(ctx context.Context, text string, attachments ...Part) (Message, error) {
 	return a.Send(ctx, User(text, attachments...))
 }
 
 // Send is Prompt for messages you built yourself, or several at once.
 func (a *Agent) Send(ctx context.Context, msgs ...Message) (Message, error) {
-	return a.exclusive(ctx, func(runCtx context.Context, c *Context, cfg LoopConfig, emit EventSink) error {
-		_, err := runPrompts(runCtx, msgs, c, cfg, emit)
+	return a.exclusive(ctx, prompt(msgs...))
+}
+
+// runFn is an activity of an agent, see Agent.exclusive.
+type runFn func(ctx context.Context, c *Context, cfg LoopConfig, emit EventSink) error
+
+func prompt(msgs ...Message) runFn {
+	return func(ctx context.Context, c *Context, cfg LoopConfig, emit EventSink) error {
+		_, err := runPrompts(ctx, msgs, c, cfg, emit)
 		return err
-	})
+	}
 }
 
 // Stream is Prompt as an iterator over the events of the run, for use with range:
@@ -297,6 +305,11 @@ func (a *Agent) Send(ctx context.Context, msgs ...Message) (Message, error) {
 // can call Steer, FollowUp and Abort. Leaving the loop early aborts the run and waits for it to end,
 // so the agent is ready for the next prompt after the loop either way.
 func (a *Agent) Stream(ctx context.Context, text string, attachments ...Part) iter.Seq2[Event, error] {
+	return func(yield func(Event, error) bool) { a.stream(ctx, prompt(User(text, attachments...)))(yield) }
+}
+
+// stream is exclusive as an iterator over the events of run.
+func (a *Agent) stream(ctx context.Context, run runFn) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
 		ctx, cancel := context.WithCancel(ctx)
 		// Tools emit from their own goroutines, but yield must run on the caller's.
@@ -307,11 +320,10 @@ func (a *Agent) Stream(ctx context.Context, text string, attachments ...Part) it
 			defer close(events)
 			defer func() { panicked = recover() }()
 			_, err = a.exclusive(ctx, func(runCtx context.Context, c *Context, cfg LoopConfig, emit EventSink) error {
-				_, err := runPrompts(runCtx, []Message{User(text, attachments...)}, c, cfg, func(e Event) {
+				return run(runCtx, c, cfg, func(e Event) {
 					emit(e)
 					events <- e
 				})
-				return err
 			})
 		}()
 		defer func() {
@@ -381,7 +393,7 @@ func (a *Agent) Compact(ctx context.Context, instructions string) error {
 
 // exclusive runs fn as the agent's only activity, on a copy of its context. It returns the last
 // assistant message fn added.
-func (a *Agent) exclusive(ctx context.Context, fn func(context.Context, *Context, LoopConfig, EventSink) error) (Message, error) {
+func (a *Agent) exclusive(ctx context.Context, fn runFn) (Message, error) {
 	a.mu.Lock()
 	if a.streaming {
 		a.mu.Unlock()

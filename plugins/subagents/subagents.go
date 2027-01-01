@@ -300,7 +300,10 @@ func background(ctx context.Context) (context.Context, context.CancelFunc) {
 
 // run answers text, then the follow-ups that came too late for that run.
 func (s *Subagents) run(ctx context.Context, c *conversation, text string) {
-	next := func(ctx context.Context) (minyan.Message, error) { return c.agent.Prompt(ctx, text) }
+	next := func(ctx context.Context) (minyan.Message, error) {
+		reply, err := c.agent.Prompt(ctx, text)
+		return denyAll(ctx, c.agent, reply, err)
+	}
 	for {
 		before := len(c.agent.Messages())
 		reply, err := safely(ctx, next)
@@ -312,8 +315,24 @@ func (s *Subagents) run(ctx context.Context, c *conversation, text string) {
 			}
 			return
 		}
-		next = c.agent.Continue
+		next = func(ctx context.Context) (minyan.Message, error) {
+			reply, err := c.agent.Continue(ctx)
+			return denyAll(ctx, c.agent, reply, err)
+		}
 	}
+}
+
+// denyAll goes on with a run that stopped for approvals by denying them: nobody is there to ask, and the
+// conversation would be stuck.
+func denyAll(ctx context.Context, a *minyan.Agent, reply minyan.Message, err error) (minyan.Message, error) {
+	for errors.Is(err, minyan.ErrNeedsApproval) && ctx.Err() == nil {
+		var decisions []minyan.Decision
+		for _, call := range a.PendingApprovals() {
+			decisions = append(decisions, minyan.Deny(call.ID, "a sub-agent can't ask for approval"))
+		}
+		reply, err = a.Resume(ctx, decisions...)
+	}
+	return reply, err
 }
 
 // safely turns a panic of a hook or model into an error: here it would take down the whole app.

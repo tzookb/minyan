@@ -14,10 +14,8 @@ import (
 )
 
 func main() {
-	a := minyan.New(minyan.Options{
-		Model: anthropic.Chat("claude-opus-5-6"), // reads ANTHROPIC_API_KEY
-	})
-	reply, err := a.Prompt(context.Background(), "Say hello in five words.")
+	// The model reads ANTHROPIC_API_KEY.
+	reply, err := minyan.Define(anthropic.Chat("claude-opus-5-6")).Prompt(context.Background(), "Say hello in five words.")
 	if err != nil {
 		log.Fatal(err)
 	}

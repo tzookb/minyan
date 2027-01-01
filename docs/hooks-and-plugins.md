@@ -148,6 +148,7 @@ agent talks to it with three tools, which never change during a conversation:
 - **Limits.** `MaxRunning` caps how many work at the same time, and `MaxTurns` on each agent how long.
   Neither is set by default.
 - **Watching.** Subscribe to the agent in `New` to show its progress. `subs.Conversations()` lists all of them.
+- **Approvals.** Nobody is there to ask, so calls that [need approval](tools.md#approvals) are denied.
 - **State.** Call `subagents.New` once per main agent. Conversations live in memory: after a restart
   the main agent is told that an old ID is gone, and starts a new conversation.
 

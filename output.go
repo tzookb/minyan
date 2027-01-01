@@ -36,13 +36,17 @@ import (
 // It panics when SchemaFor does, and when T has a map, an any or a json.RawMessage in it: vendors
 // can't promise their shape, and Claude would leave a map empty. Use a slice of structs.
 func PromptAs[T any](ctx context.Context, a *Agent, text string, attachments ...Part) (T, error) {
+	return runAs[T](ctx, a, prompt(User(text, attachments...)))
+}
+
+// runAs does run with the schema of T for the replies, and decodes the last one.
+func runAs[T any](ctx context.Context, a *Agent, run runFn) (T, error) {
 	var out T
 	rejectOpenTypes(reflect.TypeFor[T](), reflect.TypeFor[T]().String())
 	schema := SchemaFor[T]()
 	reply, err := a.exclusive(ctx, func(runCtx context.Context, c *Context, cfg LoopConfig, emit EventSink) error {
 		cfg.outputSchema = schema
-		_, err := runPrompts(runCtx, []Message{User(text, attachments...)}, c, cfg, emit)
-		return err
+		return run(runCtx, c, cfg, emit)
 	})
 	if err != nil {
 		return out, err

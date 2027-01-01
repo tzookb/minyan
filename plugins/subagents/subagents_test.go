@@ -478,3 +478,24 @@ func TestNewPanics(t *testing.T) {
 		}()
 	}
 }
+
+// Nobody can approve a sub-agent's tool call, so it is denied and the work goes on.
+func TestApprovalsAreDenied(t *testing.T) {
+	s := newSubs(func(o *Options) {
+		o.Agents[0].New = func(string) *minyan.Agent {
+			look := minyan.NewTool("look", "", func(context.Context, lookArgs) (string, error) {
+				t.Error("the tool ran")
+				return "", nil
+			}).RequireApproval()
+			return minyan.Define(model).Tools(look).With(func(o *minyan.Options) { o.Loop.Stream = worker }).New()
+		}
+	})
+	defer s.Close()
+	id := start(t, s, "look")
+	if got := check(t, s, id, 10); !strings.Contains(got, "can't ask for approval") {
+		t.Errorf("check = %s", got)
+	}
+	if c := s.Conversations()[0]; c.Status != Done {
+		t.Errorf("conversation = %+v", c)
+	}
+}

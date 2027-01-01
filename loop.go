@@ -11,29 +11,37 @@ import (
 // to the context and announced with message events. It returns the messages added by the run.
 // ctx cancellation aborts the run; the aborted turn is still recorded.
 //
-// It has no error to report LoopConfig.MaxTurns with: a run cut short by it ends without a final reply.
+// It has no error to report LoopConfig.MaxTurns with: a run cut short by it ends without a final reply. So
+// does one with calls that need approval; see PendingApprovals and RunLoopResume. While calls wait it does
+// nothing.
 func RunLoop(ctx context.Context, prompts []Message, c *Context, cfg LoopConfig, emit EventSink) []Message {
 	newMessages, _ := runPrompts(ctx, prompts, c, cfg, emit)
 	return newMessages
 }
 
-// runPrompts is RunLoop with the error that Agent returns: ErrMaxTurns or nil.
+// runPrompts is RunLoop with the error that Agent returns: ErrMaxTurns, ErrNeedsApproval or nil.
 func runPrompts(ctx context.Context, prompts []Message, c *Context, cfg LoopConfig, emit EventSink) ([]Message, error) {
+	if len(PendingApprovals(c.Messages)) > 0 {
+		return nil, ErrNeedsApproval
+	}
 	r := newRun(ctx, c, cfg, emit)
 	r.add(prompts)
-	err := r.loop()
+	err := r.loop(nil)
 	return r.added, err
 }
 
 // RunLoopContinue continues from the current context without a new message. It returns
 // ErrNothingToContinue when the last message is an assistant message, unless its tool calls were never
-// answered. With ErrMaxTurns it also returns the messages added so far.
+// answered. With ErrMaxTurns and ErrNeedsApproval it also returns the messages added so far.
 func RunLoopContinue(ctx context.Context, c *Context, cfg LoopConfig, emit EventSink) ([]Message, error) {
 	if len(c.Messages) == 0 || endsWithReply(c.Messages) {
 		return nil, ErrNothingToContinue
 	}
+	if len(PendingApprovals(c.Messages)) > 0 {
+		return nil, ErrNeedsApproval
+	}
 	r := newRun(ctx, c, cfg, emit)
-	err := r.loop()
+	err := r.loop(nil)
 	return r.added, err
 }
 
@@ -80,6 +88,7 @@ type run struct {
 	emit  EventSink
 	added []Message // what the run added to the transcript
 	turns int       // replies so far; a request that was too long is not one
+	next  []Message // what to add before the next reply
 }
 
 // newRun announces a run and its first turn.
@@ -92,18 +101,24 @@ func newRun(ctx context.Context, c *Context, cfg LoopConfig, emit EventSink) *ru
 }
 
 // loop runs turns until nothing asks for another one: a turn is a reply and the results of its tool
-// calls. It returns ErrMaxTurns when cfg.MaxTurns cut the run short, else nil.
-func (r *run) loop() error {
-	err := r.takeTurns()
+// calls. It returns ErrMaxTurns when cfg.MaxTurns cut the run short, ErrNeedsApproval when calls wait for a
+// person, else nil. first, if any, finishes a turn that began in an earlier run and reports whether the run
+// is over.
+func (r *run) loop(first func() (over bool, err error)) error {
+	err := r.takeTurns(first)
 	r.emit(Event{Type: EventAgentEnd, Messages: r.added})
 	return err
 }
 
-func (r *run) takeTurns() error {
-	retried := false                             // the last request was too long and is being retried
-	pending := r.poll(r.cfg.GetSteeringMessages) // the user may have typed while the run was starting
+func (r *run) takeTurns(first func() (bool, error)) error {
+	if first == nil {
+		r.next = r.poll(r.cfg.GetSteeringMessages) // the user may have typed while the run was starting
+	} else if over, err := first(); over {
+		return err
+	}
+	retried := false // the last request was too long and is being retried
 	for {
-		r.add(pending)
+		r.add(r.next)
 		r.compactIfLong()
 		msg := streamAssistant(r.ctx, r.c, r.cfg, r.emit)
 		r.added = append(r.added, msg)
@@ -116,41 +131,55 @@ func (r *run) takeTurns() error {
 				return nil
 			}
 			retried = true
-			pending = r.nextTurn(turn, nil)
+			r.next = r.nextTurn(turn, nil)
 			continue
 		}
 		retried = false
 		r.turns++
 
-		results, stop := runToolCalls(r.ctx, r.c, msg, r.cfg, r.emit)
+		results, stop, waiting := runToolCalls(r.ctx, r.c, msg, r.cfg, r.emit)
 		r.c.Messages = append(r.c.Messages, results...)
 		r.added = append(r.added, results...)
-		turn := r.turn(msg, results)
-		decision := finishTurn(r.ctx, r.cfg.FinishTurn, turn)
-		r.emit(Event{Type: EventTurnEnd, Message: &msg, ToolResults: results})
-
-		if decision == TurnEnd {
-			return nil
+		if len(waiting) > 0 {
+			r.add([]Message{{Role: RoleCustom, CustomType: ApprovalRequestType, Data: ApprovalRequest{waiting}, Timestamp: now()}})
+			r.emit(Event{Type: EventTurnEnd, Message: &msg, ToolResults: results})
+			return ErrNeedsApproval // the turn goes on in resume
 		}
-		answerTools := len(results) > 0 && !stop
-		// Stop before polling, so that queued messages stay queued. An aborted run goes on to
-		// record its aborted turn, as it does without a limit.
-		if r.cfg.MaxTurns > 0 && r.turns >= r.cfg.MaxTurns && r.ctx.Err() == nil {
-			if answerTools || decision == TurnContinue {
-				return ErrMaxTurns
-			}
-			return nil
+		if over, err := r.endTurn(msg, results, stop); over {
+			return err
 		}
-		pending = r.poll(r.cfg.GetSteeringMessages)
-		if len(pending) == 0 && !answerTools {
-			// The agent would stop here.
-			pending = r.poll(r.cfg.GetFollowUpMessages)
-			if len(pending) == 0 && decision != TurnContinue {
-				return nil
-			}
-		}
-		pending = r.nextTurn(turn, pending)
 	}
+}
+
+// endTurn decides what follows a reply and the results of its tool calls. It reports whether the run is
+// over; if not, r.next is ready for the next turn.
+func (r *run) endTurn(msg Message, results []Message, stop bool) (over bool, err error) {
+	turn := r.turn(msg, results)
+	decision := finishTurn(r.ctx, r.cfg.FinishTurn, turn)
+	r.emit(Event{Type: EventTurnEnd, Message: &msg, ToolResults: results})
+
+	if decision == TurnEnd {
+		return true, nil
+	}
+	answerTools := len(results) > 0 && !stop
+	// Stop before polling, so that queued messages stay queued. An aborted run goes on to
+	// record its aborted turn, as it does without a limit.
+	if r.cfg.MaxTurns > 0 && r.turns >= r.cfg.MaxTurns && r.ctx.Err() == nil {
+		if answerTools || decision == TurnContinue {
+			return true, ErrMaxTurns
+		}
+		return true, nil
+	}
+	pending := r.poll(r.cfg.GetSteeringMessages)
+	if len(pending) == 0 && !answerTools {
+		// The agent would stop here.
+		pending = r.poll(r.cfg.GetFollowUpMessages)
+		if len(pending) == 0 && decision != TurnContinue {
+			return true, nil
+		}
+	}
+	r.next = r.nextTurn(turn, pending)
+	return false, nil
 }
 
 func (r *run) turn(msg Message, results []Message) TurnContext {

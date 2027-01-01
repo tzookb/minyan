@@ -29,10 +29,10 @@ func main() {
             return "Light rain, 16°C in " + a.City, nil // call your own code here
         })
 
-    a := minyan.New(minyan.Options{
-        Model: openai.Chat("gpt-6.3-astra"), // reads OPENAI_API_KEY
-        Tools: []minyan.Tool{weather},
-    })
+    a := minyan.Define(openai.Chat("gpt-6.3-astra")). // reads OPENAI_API_KEY
+        System("Answer in one or two sentences.").
+        Tools(weather).
+        New()
 
     reply, err := a.Prompt(context.Background(), "Do I need an umbrella in Lisbon?")
     if err != nil {
@@ -44,6 +44,19 @@ func main() {
 
 `Prompt` returns when the run is over, tool calls included, with the last thing the assistant said.
 Call it again to go on with the conversation.
+
+An agent is defined one setting after the other. A definition never changes, so you can keep it in a
+variable, make an agent from it for every conversation, and derive others from it:
+
+```go
+var support = minyan.Define(model).System("You answer questions about orders.").Tools(findOrder, refund).MaxTurns(20)
+
+chat := support.New()                       // one agent per conversation
+reply, err := support.Prompt(ctx, question) // or a single question
+careful := support.Thinking(minyan.ThinkingHigh)
+```
+
+`minyan.New(minyan.Options{...})` takes the same settings as a struct.
 
 **Nothing is on by default.** An agent has no system prompt and no tools until you add them, so
 everything sent to the model is something you put there.
@@ -81,20 +94,21 @@ for e, err := range a.Stream(ctx, "And tomorrow?") {
 
 | You want | Add | Guide |
 |---|---|---|
-| A system prompt | `minyan.Options{SystemPrompt: "..."}` | [`prompt` package](docs/conversations.md#prompt-build-a-system-prompt-from-parts) |
-| Tools | `minyan.NewTool(...)` in `Options.Tools` | [Tools](docs/tools.md#tools) |
+| A system prompt | `.System("...")` | [`prompt` package](docs/conversations.md#prompt-build-a-system-prompt-from-parts) |
+| Tools | `minyan.NewTool(...)` in `.Tools(...)` | [Tools](docs/tools.md#tools) |
 | The current user in a tool | a value on the `ctx` you pass to `Prompt` | [Request data](docs/tools.md#passing-the-user-device-and-other-request-data-to-tools) |
 | Many tools, without filling the context | `Deferred: true` on a tool | [Deferred tools](docs/tools.md#deferred-tools) |
 | Tools of an MCP server | `mcp.Connect(...)` and `conn.Tools(ctx)` | [MCP](docs/tools.md#mcp-tools-of-mcp-servers) |
 | File and shell tools | `coding.Core(dir)` | [Coding tools](docs/tools.md#toolscoding-file-and-shell-tools) |
 | The answer as a Go struct | `minyan.PromptAs[Trip](ctx, a, "...")` | [Answers as Go structs](docs/models.md#answers-as-go-structs) |
 | Images and files | `a.Prompt(ctx, "What's this?", minyan.Image("image/png", png))` | [Attachments](docs/models.md#images-and-files) |
-| Reasoning | `minyan.Options{ThinkingLevel: minyan.ThinkingHigh}` | [Reasoning](docs/models.md#reasoning) |
+| Reasoning | `.Thinking(minyan.ThinkingHigh)` | [Reasoning](docs/models.md#reasoning) |
 | To save and resume a chat | `a.Messages()`, `Options.Messages` | [Saving](docs/conversations.md#saving-a-conversation-and-prompt-caching) |
-| Chats longer than the context window | `Compaction{ContextWindow: 200_000}` | [Long conversations](docs/conversations.md#long-conversations) |
+| Chats longer than the context window | `.ContextWindow(200_000)` | [Long conversations](docs/conversations.md#long-conversations) |
 | Messages while the model is busy | `a.Steer`, `a.FollowUp`, `a.Abort` | [Steering](docs/conversations.md#steering-and-follow-ups) |
-| A limit on model calls per prompt | `LoopConfig{MaxTurns: 20}` in `Options.Loop` | [Limits](docs/conversations.md#limiting-a-run) |
-| To approve, block or change tool calls | hooks in `Options.Loop` | [Hooks](docs/hooks-and-plugins.md#hooks) |
+| A limit on model calls per prompt | `.MaxTurns(20)` | [Limits](docs/conversations.md#limiting-a-run) |
+| A person to approve a tool call, now or days later | `tool.RequireApproval()`, `a.Resume(...)` | [Approvals](docs/tools.md#approvals) |
+| To block or change tool calls | hooks in `Options.Loop` | [Hooks](docs/hooks-and-plugins.md#hooks) |
 | Tools and hooks that belong together | a `minyan.Plugin` | [Plugins](docs/hooks-and-plugins.md#plugins) |
 | Sub-agents that work in the background | `subagents.New(...)` in `Options.Plugins` | [Sub-agents](docs/hooks-and-plugins.md#pluginssubagents-sub-agents-in-the-background) |
 | OpenTelemetry traces | `telemetry.New(...)` in `Options.Plugins` | [Telemetry](docs/hooks-and-plugins.md#pluginstelemetry-opentelemetry-traces) |
@@ -132,6 +146,7 @@ Small programs, one idea each. Clone the repo and run them from its root. They u
 | `go run ./examples/tool-args` | defining a tool with `NewTool` |
 | `go run ./examples/tool-deps` | giving tools a database or API client |
 | `go run ./examples/tool-context` | giving tools the current user and device |
+| `go run ./examples/approvals "Refund order 1042"` | a tool that waits for a person, also across restarts |
 | `go run ./examples/deferred-tools` | tools the model searches for |
 | `go run ./examples/mcp` | tools of an MCP server |
 | `go run ./examples/agent-hooks` | hooks around tool calls |
