@@ -106,10 +106,7 @@ func main() {
 				return "", ctx.Err()
 			}
 		})
-	a := minyan.New(minyan.Options{
-		Model: anthropic.Chat("claude-opus-5-6"), // reads ANTHROPIC_API_KEY
-		Tools: []minyan.Tool{count},
-	})
+	a := minyan.Define(anthropic.Chat("claude-opus-5-6")).Tools(count).New() // reads ANTHROPIC_API_KEY
 	a.Subscribe(func(e minyan.Event) {
 		switch {
 		case e.Type == minyan.EventToolStart:

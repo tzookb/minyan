@@ -58,10 +58,7 @@ func WhoAmITool() minyan.Tool {
 }
 
 func main() {
-	a := minyan.New(minyan.Options{
-		Model: anthropic.Chat("claude-opus-5-6"),
-		Tools: []minyan.Tool{WhoAmITool()},
-	})
+	a := minyan.Define(anthropic.Chat("claude-opus-5-6")).Tools(WhoAmITool()).New()
 	a.Subscribe(trace.Print)
 
 	// In a server, build this from the HTTP request and pass r.Context().

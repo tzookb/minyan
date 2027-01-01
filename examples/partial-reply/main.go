@@ -127,10 +127,7 @@ func main() {
 	if n := len(history); n > 0 && partial(history[n-1]) {
 		fmt.Printf("(the last reply was cut short after %d characters)\n\n", len([]rune(history[n-1].Text())))
 	}
-	a := minyan.New(minyan.Options{
-		Model:    anthropic.Chat("claude-opus-5-6"), // reads ANTHROPIC_API_KEY
-		Messages: history,
-	})
+	a := minyan.Define(anthropic.Chat("claude-opus-5-6")).New(history...) // reads ANTHROPIC_API_KEY
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

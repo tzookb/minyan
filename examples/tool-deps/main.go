@@ -69,11 +69,10 @@ func ListNotesTool(store *NoteStore) minyan.Tool {
 func main() {
 	store := &NoteStore{} // in a real app: opened once at startup, e.g. sql.Open(...)
 
-	a := minyan.New(minyan.Options{
-		Model:        anthropic.Chat("claude-opus-5-6"),
-		SystemPrompt: "You keep notes for the user with add_note and list_notes.",
-		Tools:        []minyan.Tool{AddNoteTool(store), ListNotesTool(store)},
-	})
+	a := minyan.Define(anthropic.Chat("claude-opus-5-6")).
+		System("You keep notes for the user with add_note and list_notes.").
+		Tools(AddNoteTool(store), ListNotesTool(store)).
+		New()
 	a.Subscribe(trace.Print)
 
 	if _, err := a.Prompt(context.Background(), "Remember to buy milk and to call the bank, then show me my notes."); err != nil {

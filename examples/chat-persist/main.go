@@ -149,22 +149,18 @@ func main() {
 	}
 	defer file.Close()
 
-	var loop minyan.LoopConfig
-	loop.StreamOptions.PromptCaching = true
-	// A conversation that outgrows this goes on from a summary. The file keeps every message.
-	loop.Compaction.ContextWindow = 200_000
-
-	a := minyan.New(minyan.Options{
-		Model:        anthropic.Chat("claude-opus-5-6"), // reads ANTHROPIC_API_KEY
-		SystemPrompt: "You are chatting with the user in a terminal.",
+	// The model reads ANTHROPIC_API_KEY.
+	a := minyan.Define(anthropic.Chat("claude-opus-5-6")).
+		System("You are chatting with the user in a terminal.").
 		// Fake tools (weather, time, museums, ...), all deferred: none of their definitions is in
 		// the model's context. The model searches for what it needs and the loop loads the match.
-		Tools: faketools.Deferred(),
-		// Restoring is this one field: the saved messages become the agent's transcript. Only the
+		Tools(faketools.Deferred()...).
+		PromptCaching().
+		// A conversation that outgrows this goes on from a summary. The file keeps every message.
+		ContextWindow(200_000).
+		// Restoring is this one argument: the saved messages become the agent's transcript. Only the
 		// transcript is saved; the system prompt and tools are set again here on every start.
-		Messages: history,
-		Loop:     loop,
-	})
+		New(history...)
 
 	a.Subscribe(func(e minyan.Event) {
 		switch e.Type {

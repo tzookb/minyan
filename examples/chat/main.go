@@ -23,17 +23,14 @@ import (
 )
 
 func main() {
-	var loop minyan.LoopConfig
-	loop.StreamOptions.PromptCaching = true // each prompt re-reads the earlier turns from the cache
-
-	a := minyan.New(minyan.Options{
-		Model:        anthropic.Chat("claude-opus-5-6"), // reads ANTHROPIC_API_KEY
-		SystemPrompt: "You are chatting with the user in a terminal.",
+	// The model reads ANTHROPIC_API_KEY.
+	a := minyan.Define(anthropic.Chat("claude-opus-5-6")).
+		System("You are chatting with the user in a terminal.").
 		// Fake tools (weather, time, museums, ...), all deferred: none of their definitions is in
 		// the model's context. The model searches for what it needs and the loop loads the match.
-		Tools: faketools.Deferred(),
-		Loop:  loop,
-	})
+		Tools(faketools.Deferred()...).
+		PromptCaching(). // each prompt re-reads the earlier turns from the cache
+		New()
 
 	// Print the reply as it streams, and one line per tool call.
 	a.Subscribe(func(e minyan.Event) {

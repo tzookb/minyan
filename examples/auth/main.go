@@ -119,7 +119,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	a := minyan.New(minyan.Options{Model: model})
+	a := minyan.Define(model).New()
 	a.Subscribe(trace.Print)
 	if _, err := a.Prompt(context.Background(), "Say hello in five words."); err != nil {
 		log.Fatal(err)

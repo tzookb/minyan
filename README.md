@@ -103,15 +103,15 @@ for e, err := range a.Stream(ctx, "And tomorrow?") {
 | The answer as a Go struct | `minyan.PromptAs[Trip](ctx, a, "...")` | [Answers as Go structs](docs/models.md#answers-as-go-structs) |
 | Images and files | `a.Prompt(ctx, "What's this?", minyan.Image("image/png", png))` | [Attachments](docs/models.md#images-and-files) |
 | Reasoning | `.Thinking(minyan.ThinkingHigh)` | [Reasoning](docs/models.md#reasoning) |
-| To save and resume a chat | `a.Messages()`, `Options.Messages` | [Saving](docs/conversations.md#saving-a-conversation-and-prompt-caching) |
+| To save and resume a chat | `a.Messages()`, `.New(saved...)` | [Saving](docs/conversations.md#saving-a-conversation-and-prompt-caching) |
 | Chats longer than the context window | `.ContextWindow(200_000)` | [Long conversations](docs/conversations.md#long-conversations) |
 | Messages while the model is busy | `a.Steer`, `a.FollowUp`, `a.Abort` | [Steering](docs/conversations.md#steering-and-follow-ups) |
 | A limit on model calls per prompt | `.MaxTurns(20)` | [Limits](docs/conversations.md#limiting-a-run) |
 | A person to approve a tool call, now or days later | `tool.RequireApproval()`, `a.Resume(...)` | [Approvals](docs/tools.md#approvals) |
-| To block or change tool calls | hooks in `Options.Loop` | [Hooks](docs/hooks-and-plugins.md#hooks) |
+| To block or change tool calls | `.BeforeToolCall(...)` and other hooks | [Hooks](docs/hooks-and-plugins.md#hooks) |
 | Tools and hooks that belong together | a `minyan.Plugin` | [Plugins](docs/hooks-and-plugins.md#plugins) |
-| Sub-agents that work in the background | `subagents.New(...)` in `Options.Plugins` | [Sub-agents](docs/hooks-and-plugins.md#pluginssubagents-sub-agents-in-the-background) |
-| OpenTelemetry traces | `telemetry.New(...)` in `Options.Plugins` | [Telemetry](docs/hooks-and-plugins.md#pluginstelemetry-opentelemetry-traces) |
+| Sub-agents that work in the background | `subagents.New(...)` in `.Plugin(...)` | [Sub-agents](docs/hooks-and-plugins.md#pluginssubagents-sub-agents-in-the-background) |
+| OpenTelemetry traces | `telemetry.New(...)` in `.Plugin(...)` | [Telemetry](docs/hooks-and-plugins.md#pluginstelemetry-opentelemetry-traces) |
 
 The guides are [Models and credentials](docs/models.md), [Tools](docs/tools.md),
 [Conversations](docs/conversations.md) and [Hooks and plugins](docs/hooks-and-plugins.md). The full

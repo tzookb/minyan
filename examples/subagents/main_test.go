@@ -8,6 +8,7 @@ import (
 
 	"github.com/tzookb/minyan"
 	"github.com/zendev-sh/goai/provider"
+	"github.com/zendev-sh/goai/provider/anthropic"
 )
 
 func call(name, args string) minyan.Message {
@@ -34,7 +35,7 @@ func TestAgentSpeaksUp(t *testing.T) {
 		}
 		return minyan.Assistant("A writer is on it.")
 	}
-	a, subs, done := newChat(minyan.LoopConfig{Stream: model})
+	a, subs, done := newChat(minyan.Define(anthropic.Chat("test")).With(func(o *minyan.Options) { o.Loop.Stream = model }))
 	defer subs.Close()
 
 	lines := make(chan string)

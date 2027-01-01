@@ -31,8 +31,8 @@ reply, err := support.Prompt(ctx, "Where is order 1042?") // a single question
   conversation.
 - **Temperature** is left out for models known to reject it: Claude from 4.7 on, GPT-6 and OpenAI's earlier
   reasoning models.
-- **The struct.** `minyan.New(minyan.Options{...})` does the same, and the other examples in these guides use
-  it. `support.Options()` gives you the struct.
+- **The struct.** `minyan.New(minyan.Options{...})` does the same, for apps that put their settings together
+  while running. `support.Options()` gives you the struct.
 
 ## Events
 
@@ -135,7 +135,7 @@ A run goes on for as long as the model calls tools. Set `MaxTurns` to cap the re
 for one `Prompt`; there is no limit by default:
 
 ```go
-a := minyan.New(minyan.Options{Model: model, Tools: tools, Loop: minyan.LoopConfig{MaxTurns: 20}})
+a := minyan.Define(model).Tools(tools...).MaxTurns(20).New()
 
 reply, err := a.Prompt(ctx, question)
 if errors.Is(err, minyan.ErrMaxTurns) {
@@ -163,14 +163,14 @@ now and then: `Message` on each `message_update` event is the whole reply so far
 
 `a.Messages()` is the whole transcript and serializes with `encoding/json`. Assistant messages
 keep what the vendor needs to replay them (thinking signatures, Claude's search results), so a
-transcript you save and pass back as `Options.Messages` continues where it stopped:
+transcript you save and pass to `New` continues where it stopped:
 
 ```go
 b, _ := json.Marshal(a.Messages())
 // later
 var msgs []minyan.Message
 _ = json.Unmarshal(b, &msgs)
-a = minyan.New(minyan.Options{Model: model, Tools: tools, Messages: msgs, Loop: loop})
+a = support.New(msgs...) // support is the definition from above
 ```
 
 If the process died while a tool ran, the saved transcript has a call without a result, which
@@ -194,7 +194,9 @@ Turn on caching so each request reads the earlier conversation from the cache in
 for it again:
 
 ```go
-Loop: minyan.LoopConfig{StreamOptions: minyan.StreamOptions{PromptCaching: true, CacheTTL: "1h"}}
+support.PromptCaching()
+// to keep the cache for an hour instead of five minutes:
+support.PromptCaching().With(func(o *minyan.Options) { o.Loop.StreamOptions.CacheTTL = "1h" })
 ```
 
 On Claude this marks the system prompt, the end of the request and the end of the previous one
@@ -205,15 +207,15 @@ each assistant message reports `CacheReadTokens` and `CacheWriteTokens`.
 
 ## Long conversations
 
-Tell the loop how large the model's context window is, and it keeps conversations inside it:
+Say how large the model's context window is, and the loop keeps conversations inside it:
 
 ```go
-Loop: minyan.LoopConfig{Compaction: minyan.Compaction{ContextWindow: 200_000}}
+support.ContextWindow(200_000)
 ```
 
 When a request comes within `ReserveTokens` (16384) of the window, the model first writes a summary
 of the older messages. From then on it is sent that summary and the messages since, starting with
-about `KeepRecentTokens` (20000) of recent ones word for word. If the provider still rejects a
+about `KeepRecentTokens` (20000) of recent ones word for word. Change these in `Loop.Compaction`, through `With`. If the provider still rejects a
 request as too long, the loop compacts and retries once. `a.Compact(ctx, "keep the prices")`
 compacts on demand, also without `ContextWindow`.
 
@@ -229,7 +231,7 @@ part starts. Use `minyan.LinkMessages` for messages you save yourself before `Ap
 
 ### Loading only the end
 
-Passing the whole transcript as `Options.Messages` is always right. When conversations get long,
+Passing the whole transcript to `New` is always right. When conversations get long,
 `minyan.LoadRecent` reads one from the newest message back and stops where the model no longer needs
 more: at the `firstKeptId` of the latest compaction. The model is sent the same either way.
 
@@ -238,7 +240,7 @@ more: at the `firstKeptId` of the latest compaction. The model is sent the same 
 rows := func(yield func(minyan.Message, error) bool) { ... }
 
 msgs, err := minyan.LoadRecent(rows)
-a := minyan.New(minyan.Options{Model: model, Messages: msgs, Loop: loop})
+a := support.New(msgs...)
 ```
 
 `a.Messages()` then holds only that part. So append each new message to your storage on

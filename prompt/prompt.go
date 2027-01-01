@@ -1,6 +1,6 @@
 // Package prompt is an optional helper for composing a system prompt from parts you supply.
 // It adds no text of its own: Build(Options{}) returns "". You can always skip it and pass a
-// plain string as minyan.Options.SystemPrompt.
+// plain string as the system prompt.
 package prompt
 
 import (

@@ -51,16 +51,14 @@ func main() {
 		return in.Scan() && strings.EqualFold(strings.TrimSpace(in.Text()), "y")
 	}
 
-	a := minyan.New(minyan.Options{
-		Model: anthropic.Chat("claude-opus-5-6"), // reads ANTHROPIC_API_KEY
-		Tools: []minyan.Tool{sendEmail},
-		Plugins: []minyan.Plugin{
-			TodoList(),
-			Approval(ask, "send_email"),
-			Budget(50_000),
-			Tracing(slog.New(slog.NewJSONHandler(file, nil))), // last, so closest to the model
-		},
-	})
+	// The model reads ANTHROPIC_API_KEY.
+	a := minyan.Define(anthropic.Chat("claude-opus-5-6")).
+		Tools(sendEmail).
+		Plugin(TodoList).
+		Plugin(func() minyan.Plugin { return Approval(ask, "send_email") }).
+		Plugin(func() minyan.Plugin { return Budget(50_000) }).
+		Plugin(func() minyan.Plugin { return Tracing(slog.New(slog.NewJSONHandler(file, nil))) }). // last, so closest to the model
+		New()
 	a.Subscribe(func(e minyan.Event) {
 		switch e.Type {
 		case minyan.EventMessageUpdate:

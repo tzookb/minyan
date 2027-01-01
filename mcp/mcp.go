@@ -1,5 +1,5 @@
 // Package mcp gives an agent the tools of MCP servers (Model Context Protocol). Nothing in the
-// framework imports it; connect to the servers you want and add their tools to minyan.Options.Tools.
+// framework imports it; connect to the servers you want and add their tools to your agent.
 package mcp
 
 import (
