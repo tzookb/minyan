@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 150" width="480" height="150" role="img" aria-label="minyan: AI agents in Go, on any model">
+<style>
+  circle { fill: #5dc9e2; animation: wave 2.6s ease-in-out infinite; }
+  .r1 { animation-delay: .13s } .r2 { animation-delay: .26s } .r3 { animation-delay: .39s }
+  @keyframes wave { 0%, 45%, 100% { opacity: 1 } 20% { opacity: .35 } }
+  @media (prefers-reduced-motion: reduce) { circle { animation: none } }
+  text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+</style>
+  <circle class="r0" cx="68" cy="42" r="9.2"/>
+  <circle class="r1" cx="55.5" cy="64" r="9.2"/>
+  <circle class="r1" cx="80.5" cy="64" r="9.2"/>
+  <circle class="r2" cx="43" cy="86" r="9.2"/>
+  <circle class="r2" cx="68" cy="86" r="9.2"/>
+  <circle class="r2" cx="93" cy="86" r="9.2"/>
+  <circle class="r3" cx="30.5" cy="108" r="9.2"/>
+  <circle class="r3" cx="55.5" cy="108" r="9.2"/>
+  <circle class="r3" cx="80.5" cy="108" r="9.2"/>
+  <circle class="r3" cx="105.5" cy="108" r="9.2"/>
+<text x="142" y="84" font-size="62" font-weight="700" letter-spacing="-2" fill="#f0f6f8">minyan</text>
+<text x="145" y="117" font-size="22" fill="#9fb4be">AI agents in Go, on any model</text>
+</svg>
