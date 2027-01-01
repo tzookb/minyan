@@ -30,16 +30,19 @@ func main() {
 	}
 	tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exporter))
 
-	a := minyan.New(minyan.Options{
-		Model: anthropic.Chat("claude-opus-5-6"), // reads ANTHROPIC_API_KEY
-		Tools: []minyan.Tool{minyan.NewTool("get_weather", "Current weather for a city",
-			func(_ context.Context, a weatherArgs) (string, error) { return "Sunny in " + a.City, nil })},
-		Plugins: []minyan.Plugin{telemetry.New(telemetry.Options{
-			TracerProvider: tp, // leave it out if your app calls otel.SetTracerProvider
-			AgentName:      "weather",
-			Provider:       "anthropic",
-		})},
-	})
+	weather := minyan.NewTool("get_weather", "Current weather for a city",
+		func(_ context.Context, a weatherArgs) (string, error) { return "Sunny in " + a.City, nil })
+	// The model reads ANTHROPIC_API_KEY.
+	a := minyan.Define(anthropic.Chat("claude-opus-5-6")).
+		Tools(weather).
+		Plugin(func() minyan.Plugin {
+			return telemetry.New(telemetry.Options{
+				TracerProvider: tp, // leave it out if your app calls otel.SetTracerProvider
+				AgentName:      "weather",
+				Provider:       "anthropic",
+			})
+		}).
+		New()
 	reply, err := a.Prompt(ctx, "Do I need an umbrella in Lisbon?")
 	fmt.Println(reply.Text())
 

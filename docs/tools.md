@@ -147,7 +147,7 @@ in what they do to the prompt cache:
   unwraps `call_tool`: arguments are validated against the real tool's schema, and your hooks,
   events and tool results see the real tool's name and arguments.
 - **`LoadInToolList`.** Found tools are added to the tool list of the next request
-  (`Loop: minyan.LoopConfig{DeferredLoading: minyan.LoadInToolList}`). The model calls them like any
+  (`.With(func(o *minyan.Options) { o.Loop.DeferredLoading = minyan.LoadInToolList })`). The model calls them like any
   other tool, which some models do more reliably for tools with large schemas, but every search
   that finds new tools costs one full cache miss.
 - **Claude's own search.** Claude searches and calls the tool in one response, with no extra
@@ -155,12 +155,12 @@ in what they do to the prompt cache:
   it on:
 
   ```go
-  Loop: minyan.LoopConfig{
-      NativeToolSearch: func(m provider.LanguageModel) *provider.ToolDefinition {
+  support.With(func(o *minyan.Options) {
+      o.Loop.NativeToolSearch = func(m provider.LanguageModel) *provider.ToolDefinition {
           d := anthropic.Tools.ToolSearchToolBM25()
           return &d // return nil for models without native search
-      },
-  }
+      }
+  })
   ```
 
   OpenAI and Gemini have native search too, but goai v0.11.0 can't carry it, so use the default there.
@@ -201,7 +201,7 @@ files, err := mcp.Connect(ctx, mcp.Server{
 // ...
 githubTools, err := github.Tools(ctx)
 fileTools, err := files.Tools(ctx)
-minyan.Options{Tools: slices.Concat(githubTools, fileTools)}
+minyan.Define(model).Tools(githubTools...).Tools(fileTools...)
 ```
 
 - **Many tools.** Set `Deferred: true` for servers with a large catalog. Their tools then work like
@@ -232,9 +232,9 @@ the server's own usage text, in case you want it in the system prompt. See
 Add the ones you want:
 
 ```go
-minyan.Options{Tools: coding.Core(cwd)} // read, bash, edit, write
-minyan.Options{Tools: coding.All(cwd)}  // plus grep, find, ls
-minyan.Options{Tools: []minyan.Tool{coding.Read(cwd), coding.Grep(cwd)}}
+minyan.Define(model).Tools(coding.Core(cwd)...) // read, bash, edit, write
+minyan.Define(model).Tools(coding.All(cwd)...)  // plus grep, find, ls
+minyan.Define(model).Tools(coding.Read(cwd), coding.Grep(cwd))
 ```
 
 Output is truncated to 2000 lines or 50KB, and `bash` saves the full output to a temp file when it

@@ -69,26 +69,25 @@ func main() {
 	toolList := flag.Bool("tool-list", false, "add found tools to the tool list instead of running them through call_tool")
 	flag.Parse()
 
-	var loop minyan.LoopConfig
-	// Claude only caches prompts over a minimum length, so this small example reports no cache
-	// hits; a real system prompt and tool set will.
-	loop.StreamOptions.PromptCaching = true
-	if *toolList {
-		loop.DeferredLoading = minyan.LoadInToolList
-	}
-	if *native {
-		loop.NativeToolSearch = claudeToolSearch
-	}
-	a := minyan.New(minyan.Options{
-		Model: anthropic.Chat("claude-opus-5-6"),
-		Tools: []minyan.Tool{
+	a := minyan.Define(anthropic.Chat("claude-opus-5-6")).
+		Tools(
 			cityTool("get_time", "Current local time in a city", "14:05", false), // always loaded
 			cityTool("get_weather", "Current weather in a city", "sunny, 22°C", true),
 			cityTool("get_air_quality", "Air quality index in a city", "AQI 31", true),
 			cityTool("list_museums", "Museums in a city with opening hours", "City Museum, 9-17", true),
-		},
-		Loop: loop,
-	})
+		).
+		// Claude only caches prompts over a minimum length, so this small example reports no cache
+		// hits; a real system prompt and tool set will.
+		PromptCaching().
+		With(func(o *minyan.Options) {
+			if *toolList {
+				o.Loop.DeferredLoading = minyan.LoadInToolList
+			}
+			if *native {
+				o.Loop.NativeToolSearch = claudeToolSearch
+			}
+		}).
+		New()
 	a.Subscribe(func(e minyan.Event) {
 		switch e.Type {
 		case minyan.EventToolStart:

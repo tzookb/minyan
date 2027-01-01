@@ -45,7 +45,7 @@ func TestServer(t *testing.T) {
 		{"/ask/stream", question, script, 200, `data: {"tool":"get_weather"}` + "\n\n" + `data: {"text":` + answer + "}\n\n" + `data: {"done":true}` + "\n\n"},
 		{"/ask/stream", question, broken, 200, `data: {"error":"the model did not answer"}` + "\n\n"},
 	} {
-		srv := httptest.NewServer(newServer(tt.stream))
+		srv := httptest.NewServer(newServer(assistant.With(func(o *minyan.Options) { o.Loop.Stream = tt.stream })))
 		res, err := http.Post(srv.URL+tt.path, "application/json", strings.NewReader(tt.body))
 		if err != nil {
 			t.Fatal(err)

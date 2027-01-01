@@ -1,9 +1,9 @@
 // Package telemetry reports what an agent does as OpenTelemetry traces, following the GenAI semantic
 // conventions (https://github.com/open-telemetry/semantic-conventions-genai).
 //
-//	minyan.New(minyan.Options{Model: model, Plugins: []minyan.Plugin{
-//		telemetry.New(telemetry.Options{AgentName: "support", Provider: "anthropic"}),
-//	}})
+//	minyan.Define(model).Plugin(func() minyan.Plugin {
+//		return telemetry.New(telemetry.Options{AgentName: "support", Provider: "anthropic"})
+//	})
 //
 // Every run becomes one tree of spans, below the span in the ctx passed to Agent.Prompt if there is one:
 //

@@ -53,11 +53,7 @@ func run(server mcp.Server, question string, list bool) error {
 		return nil
 	}
 
-	a := minyan.New(minyan.Options{
-		Model: anthropic.Chat("claude-opus-5-6"),
-		Tools: tools,
-		Loop:  minyan.LoopConfig{StreamOptions: minyan.StreamOptions{PromptCaching: true}},
-	})
+	a := minyan.Define(anthropic.Chat("claude-opus-5-6")).Tools(tools...).PromptCaching().New()
 	a.Subscribe(func(e minyan.Event) {
 		switch {
 		case e.Type == minyan.EventToolStart:

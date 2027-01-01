@@ -6,8 +6,8 @@
 //	curl localhost:8080/ask -d '{"question":"Do I need an umbrella in Lisbon?"}'
 //	curl -N localhost:8080/ask/stream -d '{"question":"Do I need an umbrella in Lisbon?"}'
 //
-// Every request is a new conversation. To continue one, pass its saved messages as
-// minyan.Options.Messages and save a.Messages() afterwards. There is no login: add yours before you
+// Every request is a new conversation. To continue one, pass its saved messages to
+// assistant.New and save a.Messages() afterwards. There is no login: add yours before you
 // listen on anything but this machine.
 package main
 
@@ -35,17 +35,13 @@ var weather = minyan.NewTool("get_weather", "Current weather for a city",
 		return "Light rain, 16°C in " + a.City, nil // call your weather service here
 	})
 
-// newAgent makes the agent for one request. Agents are cheap: they hold a transcript, no connection.
-func newAgent(stream minyan.StreamFn) *minyan.Agent {
-	return minyan.New(minyan.Options{
-		Model:        anthropic.Chat("claude-opus-5-6"), // reads ANTHROPIC_API_KEY
-		SystemPrompt: "Answer in one or two sentences.",
-		Tools:        []minyan.Tool{weather},
-		Loop:         minyan.LoopConfig{Stream: stream},
-	})
-}
+// assistant is what every request makes its own agent from. Agents are cheap: they hold a transcript, no
+// connection. The model reads ANTHROPIC_API_KEY.
+var assistant = minyan.Define(anthropic.Chat("claude-opus-5-6")).
+	System("Answer in one or two sentences.").
+	Tools(weather)
 
-func newServer(stream minyan.StreamFn) http.Handler {
+func newServer(assistant minyan.Definition) http.Handler {
 	mux := http.NewServeMux()
 
 	// {"question"} in, {"answer"} out.
@@ -54,7 +50,7 @@ func newServer(stream minyan.StreamFn) http.Handler {
 		if !ok {
 			return
 		}
-		a := newAgent(stream)
+		a := assistant.New()
 		// The run ends when the client hangs up or after a minute, whichever is first.
 		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 		defer cancel()
@@ -87,7 +83,7 @@ func newServer(stream minyan.StreamFn) http.Handler {
 			_ = http.NewResponseController(w).Flush()
 		}
 
-		a := newAgent(stream)
+		a := assistant.New()
 		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 		defer cancel()
 		// A minyan.Event is JSON too, but each update repeats the message so far.
@@ -126,7 +122,7 @@ func main() {
 	if os.Getenv("ANTHROPIC_API_KEY") == "" {
 		log.Fatal("set ANTHROPIC_API_KEY")
 	}
-	srv := &http.Server{Addr: *addr, Handler: newServer(minyan.GoaiStream), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: *addr, Handler: newServer(assistant), ReadHeaderTimeout: 10 * time.Second}
 	log.Printf("listening on http://%s", srv.Addr)
 	log.Fatal(srv.ListenAndServe())
 }

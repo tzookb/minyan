@@ -1,5 +1,5 @@
 // Package coding provides opt-in tools for coding agents: read, write, edit, bash, grep, find
-// and ls. Nothing in the framework imports it; add the tools you want to minyan.Options.Tools.
+// and ls. Nothing in the framework imports it; add the tools you want to your agent.
 package coding
 
 import (

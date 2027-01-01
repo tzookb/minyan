@@ -26,24 +26,21 @@ func main() {
 	// Nothing is on by default: this example opts in to the coding tools and writes its own prompt.
 	codingTools := coding.Core(cwd)
 
-	a := minyan.New(minyan.Options{
-		Model: anthropic.Chat("claude-opus-5-6"), // reads ANTHROPIC_API_KEY
-		SystemPrompt: prompt.Build(prompt.Options{
+	// The model reads ANTHROPIC_API_KEY.
+	a := minyan.Define(anthropic.Chat("claude-opus-5-6")).
+		System(prompt.Build(prompt.Options{
 			Instructions: "You help the user inspect files and run commands in " + cwd + ".",
 			Tools:        codingTools,
 			Guidelines: []string{
 				"You are a super helpful assistant",
 			},
-		}),
-		Tools: codingTools,
-		Loop: minyan.LoopConfig{
-			ConvertToLLM: trace.Requests, // print every request sent to the model
-			BeforeToolCall: []minyan.BeforeToolCallHook{
-				blockRmRf,
-				// add more hooks here
-			},
-		},
-	})
+		})).
+		Tools(codingTools...).
+		BeforeToolCall(blockRmRf). // call it again to add more hooks
+		With(func(o *minyan.Options) {
+			o.Loop.ConvertToLLM = trace.Requests // print every request sent to the model
+		}).
+		New()
 
 	// Steer once, when the first tool call starts. Subscribers run without the agent's lock held,
 	// so calling Steer here is safe, and queuing it before the tool executes guarantees the loop

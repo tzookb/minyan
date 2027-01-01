@@ -5,11 +5,11 @@
 //		Name:        "researcher",
 //		Description: "Searches the web and reports what it found, with sources.",
 //		New: func(conversationID string) *minyan.Agent {
-//			return minyan.New(minyan.Options{Model: model, Tools: webTools})
+//			return minyan.Define(model).Tools(webTools...).New()
 //		},
 //	}}})
 //	defer subs.Close()
-//	a := minyan.New(minyan.Options{Model: model, Plugins: []minyan.Plugin{subs.Plugin()}})
+//	a := minyan.Define(model).Plugin(subs.Plugin).New()
 //
 // The main agent gets three tools, which stay the same for the whole conversation:
 //

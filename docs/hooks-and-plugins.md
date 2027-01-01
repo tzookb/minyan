@@ -18,20 +18,15 @@ How to change what the loop does.
 | `GetSteeringMessages`, `GetFollowUpMessages` | between turns | feed in messages from your own sources |
 
 ```go
-minyan.New(minyan.Options{
-    Model: model,
-    Tools: tools,
-    Loop: minyan.LoopConfig{
-        BeforeToolCall: []minyan.BeforeToolCallHook{
-            func(ctx context.Context, c minyan.ToolCallContext) *minyan.BeforeToolCallResult {
-                if c.ToolCall.Name == "delete_account" {
-                    return minyan.Block("needs approval")
-                }
-                return nil
-            },
-        },
-    },
-})
+minyan.Define(model).
+    Tools(tools...).
+    BeforeToolCall(func(ctx context.Context, c minyan.ToolCallContext) *minyan.BeforeToolCallResult {
+        if c.ToolCall.Name == "delete_account" {
+            return minyan.Block("not in this app")
+        }
+        return nil
+    }).
+    With(func(o *minyan.Options) { o.Loop.FinishTurn = append(o.Loop.FinishTurn, myHook) }) // any other hook
 ```
 
 See [`examples/agent-hooks`](../examples/agent-hooks).
@@ -52,7 +47,9 @@ func Billing(db *sql.DB) minyan.Plugin {
     }
 }
 
-minyan.New(minyan.Options{Model: model, Plugins: []minyan.Plugin{Billing(db), TodoList()}})
+minyan.Define(model).
+    Plugin(func() minyan.Plugin { return Billing(db) }).
+    Plugin(TodoList)
 ```
 
 - **Fields.** All are optional. A plugin can have every hook in the table above except
@@ -66,8 +63,8 @@ minyan.New(minyan.Options{Model: model, Plugins: []minyan.Plugin{Billing(db), To
 - **All tools.** Hooks see every tool call, not only those of their plugin. Check `c.ToolCall.Name`.
 - **Changes.** `SetTools` and `SetSystemPrompt` replace your own tools and prompt. The plugins' stay.
 - **Name clashes.** `Prompt` returns an error when two tools have the same name, the plugins' tools included.
-- **State.** Write a function that returns the plugin, as above, and call it once per agent if the
-  plugin keeps state for a conversation.
+- **State.** Write a function that returns the plugin, as above. `Plugin` calls it for every agent, so each
+  has its own state. With `Options.Plugins`, call it yourself once per agent.
 
 The library comes with [`plugins/telemetry`](#pluginstelemetry-opentelemetry-traces), which traces
 runs with OpenTelemetry, and [`plugins/subagents`](#pluginssubagents-sub-agents-in-the-background),
@@ -85,9 +82,9 @@ which lets an agent hand work to others.
 ## `plugins/telemetry`: OpenTelemetry traces
 
 ```go
-minyan.Options{Plugins: []minyan.Plugin{
-    telemetry.New(telemetry.Options{AgentName: "support", Provider: "anthropic"}),
-}}
+support.Plugin(func() minyan.Plugin {
+    return telemetry.New(telemetry.Options{AgentName: "support", Provider: "anthropic"})
+})
 ```
 
 Every run becomes one tree of spans, with the attribute names of OpenTelemetry's
@@ -118,12 +115,12 @@ subs := subagents.New(subagents.Options{Agents: []subagents.Agent{{
     Name:        "researcher",
     Description: "Searches the web and reports what it found, with sources.",
     New: func(conversationID string) *minyan.Agent {
-        return minyan.New(minyan.Options{Model: model, Tools: webTools, Loop: minyan.LoopConfig{MaxTurns: 30}})
+        return minyan.Define(model).Tools(webTools...).MaxTurns(30).New()
     },
 }}})
 defer subs.Close()
 
-a := minyan.New(minyan.Options{Model: model, Plugins: []minyan.Plugin{subs.Plugin()}})
+a := minyan.Define(model).Plugin(subs.Plugin).New()
 ```
 
 A sub-agent is an ordinary `minyan.Agent` with its own model, prompt, tools and transcript. The main

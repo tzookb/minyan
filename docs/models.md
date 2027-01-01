@@ -109,7 +109,7 @@ fmt.Println(trip.City, trip.Days)
 
 ## Reasoning
 
-`ThinkingLevel` says how much the model reasons before it answers: `ThinkingMinimal`, `ThinkingLow`,
+`Thinking` in a definition (`Options.ThinkingLevel`) says how much the model reasons before it answers: `ThinkingMinimal`, `ThinkingLow`,
 `ThinkingMedium` or `ThinkingHigh`. It is sent the way the model's vendor wants it:
 
 | goai package | Sent |
@@ -132,11 +132,11 @@ fmt.Println(trip.City, trip.Days)
 To decide yourself what a level means, set `ThinkingOptions`:
 
 ```go
-minyan.LoopConfig{StreamOptions: minyan.StreamOptions{
-    ThinkingOptions: func(l minyan.ThinkingLevel) map[string]any {
+minyan.Define(model).With(func(o *minyan.Options) {
+    o.Loop.StreamOptions.ThinkingOptions = func(l minyan.ThinkingLevel) map[string]any {
         return map[string]any{"reasoning_effort": string(l), "reasoning_summary": "auto"}
-    },
-}}
+    }
+})
 ```
 
 ## Images and files

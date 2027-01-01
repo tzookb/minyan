@@ -69,11 +69,10 @@ func CreateTicketTool() minyan.Tool {
 }
 
 func main() {
-	a := minyan.New(minyan.Options{
-		Model:        anthropic.Chat("claude-opus-5-6"),
-		SystemPrompt: "You are a support assistant. File tickets with create_ticket.",
-		Tools:        []minyan.Tool{CreateTicketTool()},
-	})
+	a := minyan.Define(anthropic.Chat("claude-opus-5-6")).
+		System("You are a support assistant. File tickets with create_ticket.").
+		Tools(CreateTicketTool()).
+		New()
 	a.Subscribe(trace.Print)
 
 	_, err := a.Prompt(context.Background(),

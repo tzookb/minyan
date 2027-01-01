@@ -20,10 +20,10 @@ import (
 	"github.com/zendev-sh/goai/provider/anthropic"
 )
 
-// newChat returns the main agent, its sub-agents, and a channel that says when one of them is done.
-func newChat(loop minyan.LoopConfig) (*minyan.Agent, *subagents.Subagents, <-chan struct{}) {
-	model := anthropic.Chat("claude-opus-5-6") // reads ANTHROPIC_API_KEY
-	loop.MaxTurns = 20
+// newChat returns the main agent, its sub-agents, and a channel that says when one of them is done. All
+// agents are derived from base.
+func newChat(base minyan.Definition) (*minyan.Agent, *subagents.Subagents, <-chan struct{}) {
+	base = base.MaxTurns(20)
 
 	done := make(chan struct{}, 1)
 	subs := subagents.New(subagents.Options{
@@ -31,7 +31,7 @@ func newChat(loop minyan.LoopConfig) (*minyan.Agent, *subagents.Subagents, <-cha
 			Name:        "writer",
 			Description: "Writes and edits short texts. Tell it the topic, the tone and the length.",
 			New: func(id string) *minyan.Agent {
-				return minyan.New(minyan.Options{Model: model, Loop: loop, SystemPrompt: "You are a writer. Answer with the text only."})
+				return base.System("You are a writer. Answer with the text only.").New()
 			},
 		}},
 		MaxRunning: 4,
@@ -43,12 +43,7 @@ func newChat(loop minyan.LoopConfig) (*minyan.Agent, *subagents.Subagents, <-cha
 			}
 		},
 	})
-	a := minyan.New(minyan.Options{
-		Model:        model,
-		SystemPrompt: "Leave all writing to your sub-agents.",
-		Plugins:      []minyan.Plugin{subs.Plugin()},
-		Loop:         loop,
-	})
+	a := base.System("Leave all writing to your sub-agents.").Plugin(subs.Plugin).New()
 	return a, subs, done
 }
 
@@ -77,7 +72,7 @@ func chat(ctx context.Context, a *minyan.Agent, subs *subagents.Subagents, lines
 }
 
 func main() {
-	a, subs, done := newChat(minyan.LoopConfig{})
+	a, subs, done := newChat(minyan.Define(anthropic.Chat("claude-opus-5-6")))
 	defer subs.Close()
 	a.Subscribe(func(e minyan.Event) {
 		if e.Type == minyan.EventToolStart {
